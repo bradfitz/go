@@ -2,83 +2,164 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// +build ppc64 ppc64le
+//go:build ppc64 || ppc64le
 
 #include "textflag.h"
 
+// See memmove Go doc for important implementation constraints.
+
 // func memmove(to, from unsafe.Pointer, n uintptr)
-TEXT runtime·memmove(SB), NOSPLIT|NOFRAME, $0-24
-	MOVD	to+0(FP), R3
-	MOVD	from+8(FP), R4
-	MOVD	n+16(FP), R5
+
+// target address
+#define TGT R3
+// source address
+#define SRC R4
+// length to move
+#define LEN R5
+// number of doublewords
+#define DWORDS R6
+// number of bytes < 8
+#define BYTES R7
+// const 16 used as index
+#define IDX16 R8
+// temp used for copies, etc.
+#define TMP R9
+// number of 64 byte chunks
+#define QWORDS R10
+// index values
+#define IDX32 R14
+#define IDX48 R15
+#define OCTWORDS R16
+
+TEXT runtime·memmove<ABIInternal>(SB), NOSPLIT|NOFRAME, $0-24
+	// R3 = TGT = to
+	// R4 = SRC = from
+	// R5 = LEN = n
 
 	// Determine if there are doublewords to
 	// copy so a more efficient move can be done
 check:
-	ANDCC	$7, R5, R7	// R7: bytes to copy
-	SRD	$3, R5, R6	// R6: double words to copy
-	CMP	R6, $0, CR1	// CR1[EQ] set if no double words to copy
+#ifdef GOPPC64_power10
+	CMP	LEN, $16
+	BGT	mcopy
+	SLD	$56, LEN, TMP
+	LXVL	SRC, TMP, V0
+	STXVL	V0, TGT, TMP
+	RET
+#endif
+mcopy:
+	ANDCC	$7, LEN, BYTES	// R7: bytes to copy
+	SRD	$3, LEN, DWORDS	// R6: double words to copy
+	MOVFL	CR0, CR3	// save CR from ANDCC
+	CMP	DWORDS, $0, CR1	// CR1[EQ] set if no double words to copy
 
 	// Determine overlap by subtracting dest - src and comparing against the
-	// length.  The catches the cases where src and dest are in different types
+	// length.  This catches the cases where src and dest are in different types
 	// of storage such as stack and static to avoid doing backward move when not
 	// necessary.
 
-	SUB	R4, R3, R8	// dest - src
-	CMPU	R8, R5, CR2	// < len?
-	BC	12, 8, backward // BLT CR2 backward
+	SUB	SRC, TGT, TMP	// dest - src
+	CMPU	TMP, LEN, CR2	// < len?
+	BLT	CR2, backward
 
 	// Copying forward if no overlap.
 
-	BC	12, 6, noforwardlarge	// "BEQ CR1, noforwardlarge"
-	SRDCC	$2,R6,R8		// 32 byte chunks?
-	BNE	forward32setup		//
-	MOVD	R6,CTR			// R6 = number of double words
+	BEQ	CR1, checkbytes
+	SRDCC	$3, DWORDS, OCTWORDS	// 64 byte chunks?
+	MOVD	$16, IDX16
+	BEQ	lt64gt8			// < 64 bytes
 
-	// Move double words
+	// Prepare for moves of 64 bytes at a time.
 
-forward8:
-	MOVD    0(R4), R8		// double word
-	ADD     $8,R4
-	MOVD    R8, 0(R3)		//
-	ADD     $8,R3
-	BC      16, 0, forward8
-	BR	noforwardlarge		// handle remainder
+forward64setup:
+	DCBTST	(TGT)			// prepare data cache
+	DCBT	(SRC)
+	MOVD	OCTWORDS, CTR		// Number of 64 byte chunks
+	MOVD	$32, IDX32
+	MOVD	$48, IDX48
+	PCALIGN	$16
 
-	// Prepare for moves of 32 bytes at a time.
+forward64:
+	LXVD2X	(R0)(SRC), VS32		// load 64 bytes
+	LXVD2X	(IDX16)(SRC), VS33
+	LXVD2X	(IDX32)(SRC), VS34
+	LXVD2X	(IDX48)(SRC), VS35
+	ADD	$64, SRC
+	STXVD2X	VS32, (R0)(TGT)		// store 64 bytes
+	STXVD2X	VS33, (IDX16)(TGT)
+	STXVD2X	VS34, (IDX32)(TGT)
+	STXVD2X VS35, (IDX48)(TGT)
+	ADD	$64,TGT			// bump up for next set
+	BC	16, 0, forward64	// continue
+	ANDCC	$7, DWORDS		// remaining doublewords
+	BEQ	checkbytes		// only bytes remain
 
-forward32setup:
-	DCBTST	(R3)			// prepare data cache
-	DCBT	(R4)
-	MOVD	R8, CTR			// double work count
-	MOVD	$16, R8
+lt64gt8:
+	CMP	DWORDS, $4
+	BLT	lt32gt8
+	LXVD2X	(R0)(SRC), VS32
+	LXVD2X	(IDX16)(SRC), VS33
+	ADD	$-4, DWORDS
+	STXVD2X	VS32, (R0)(TGT)
+	STXVD2X	VS33, (IDX16)(TGT)
+	ADD	$32, SRC
+	ADD	$32, TGT
 
-forward32:
-	LXVD2X	(R4+R0), VS32		// load 16 bytes
-	LXVD2X	(R4+R8), VS33
-	ADD	$32, R4
-	STXVD2X	VS32, (R3+R0)		// store 16 bytes
-	STXVD2X	VS33, (R3+R8)
-	ADD	$32,R3			// bump up for next set
-	BC	16, 0, forward32	// continue
-	RLDCLCC	$61,R5,$3,R6		// remaining doublewords
-	BEQ	noforwardlarge
-	MOVD	R6,CTR			// set up the CTR
-	BR	forward8
+lt32gt8:
+	// At this point >= 8 and < 32
+	// Move 16 bytes if possible
+	CMP     DWORDS, $2
+	BLT     lt16
+	LXVD2X	(R0)(SRC), VS32
+	ADD	$-2, DWORDS
+	STXVD2X	VS32, (R0)(TGT)
+	ADD     $16, SRC
+	ADD     $16, TGT
 
-noforwardlarge:
-	CMP	R7,$0			// any remaining bytes
-	BC	4, 1, LR		// ble lr
+lt16:	// Move 8 bytes if possible
+	CMP     DWORDS, $1
+	BLT     checkbytes
+#ifdef GOPPC64_power10
+	ADD	$8, BYTES
+	SLD	$56, BYTES, TMP
+	LXVL	SRC, TMP, V0
+	STXVL	V0, TGT, TMP
+	RET
+#endif
 
-forwardtail:
-	MOVD	R7, CTR			// move tail bytes
-
-forwardtailloop:
-	MOVBZ	0(R4), R8		// move single bytes
-	ADD	$1,R4
-	MOVBZ	R8, 0(R3)
-	ADD	$1,R3
-	BC	16, 0, forwardtailloop
+	MOVD    0(SRC), TMP
+	ADD	$8, SRC
+	MOVD    TMP, 0(TGT)
+	ADD     $8, TGT
+checkbytes:
+	BEQ	CR3, LR
+#ifdef GOPPC64_power10
+	SLD	$56, BYTES, TMP
+	LXVL	SRC, TMP, V0
+	STXVL	V0, TGT, TMP
+	RET
+#endif
+lt8:	// Move word if possible
+	CMP BYTES, $4
+	BLT lt4
+	MOVWZ 0(SRC), TMP
+	ADD $-4, BYTES
+	MOVW TMP, 0(TGT)
+	ADD $4, SRC
+	ADD $4, TGT
+lt4:	// Move halfword if possible
+	CMP BYTES, $2
+	BLT lt2
+	MOVHZ 0(SRC), TMP
+	ADD $-2, BYTES
+	MOVH TMP, 0(TGT)
+	ADD $2, SRC
+	ADD $2, TGT
+lt2:	// Move last byte if 1 left
+	CMP BYTES, $1
+	BLT CR0, LR
+	MOVBZ 0(SRC), TMP
+	MOVBZ TMP, 0(TGT)
 	RET
 
 backward:
@@ -86,51 +167,54 @@ backward:
 	// R3 and R4 are advanced to the end of the destination/source buffers
 	// respectively and moved back as we copy.
 
-	ADD	R5, R4, R4		// end of source
-	ADD	R3, R5, R3		// end of dest
+	ADD	LEN, SRC, SRC		// end of source
+	ADD	TGT, LEN, TGT		// end of dest
 
 	BEQ	nobackwardtail		// earlier condition
 
-	MOVD	R7, CTR			// bytes to move
+	MOVD	BYTES, CTR			// bytes to move
 
 backwardtailloop:
-	MOVBZ 	-1(R4), R8		// point to last byte
-	SUB	$1,R4
-	MOVBZ 	R8, -1(R3)
-	SUB	$1,R3
-	BC	16, 0, backwardtailloop // bndz
+	MOVBZ 	-1(SRC), TMP		// point to last byte
+	SUB	$1,SRC
+	MOVBZ 	TMP, -1(TGT)
+	SUB	$1,TGT
+	BDNZ	backwardtailloop
 
 nobackwardtail:
-	BC	4, 5, LR		// ble CR1 lr
+	BLE	CR1, LR                 // return if DWORDS == 0
+	SRDCC	$2,DWORDS,QWORDS	// Compute number of 32B blocks and compare to 0
+	BNE	backward32setup		// If QWORDS != 0, start the 32B copy loop.
 
-backwardlarge:
-	MOVD	R6, CTR
-	SUB	R3, R4, R9		// Use vsx if moving
-	CMP	R9, $32			// at least 32 byte chunks
-	BLT	backwardlargeloop	// and distance >= 32
-	SRDCC	$2,R6,R8		// 32 byte chunks
-	BNE	backward32setup
+backward24:
+	// DWORDS is a value between 1-3.
+	CMP	DWORDS, $2
 
-backwardlargeloop:
-	MOVD 	-8(R4), R8
-	SUB	$8,R4
-	MOVD 	R8, -8(R3)
-	SUB	$8,R3
-	BC	16, 0, backwardlargeloop // bndz
+	MOVD	-8(SRC), TMP
+	MOVD	TMP, -8(TGT)
+	BLT	CR0, LR                 // return if DWORDS == 1
+
+	MOVD	-16(SRC), TMP
+	MOVD	TMP, -16(TGT)
+	BEQ	CR0, LR                 // return if DWORDS == 2
+
+	MOVD	-24(SRC), TMP
+	MOVD	TMP, -24(TGT)
 	RET
 
 backward32setup:
-	MOVD	R8, CTR			// set up loop ctr
-	MOVD	$16, R8			// 32 bytes at at time
+	ANDCC   $3,DWORDS		// Compute remaining DWORDS and compare to 0
+	MOVD	QWORDS, CTR		// set up loop ctr
+	MOVD	$16, IDX16		// 32 bytes at a time
+	PCALIGN	$16
 
 backward32loop:
-	SUB	$32, R4
-	SUB	$32, R3
-	LXVD2X	(R4+R0), VS32           // load 16 bytes
-	LXVD2X	(R4+R8), VS33
-	STXVD2X	VS32, (R3+R0)           // store 16 bytes
-	STXVD2X	VS33, (R3+R8)
-	BC      16, 0, backward32loop   // bndz
-	BC	4, 5, LR		// ble CR1 lr
-	MOVD	R6, CTR
-	BR	backwardlargeloop
+	SUB	$32, TGT
+	SUB	$32, SRC
+	LXVD2X	(R0)(SRC), VS32		// load 16x2 bytes
+	LXVD2X	(IDX16)(SRC), VS33
+	STXVD2X	VS32, (R0)(TGT)		// store 16x2 bytes
+	STXVD2X	VS33, (IDX16)(TGT)
+	BDNZ	backward32loop
+	BEQ	CR0, LR                 // return if DWORDS == 0
+	BR	backward24

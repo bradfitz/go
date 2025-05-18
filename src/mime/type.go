@@ -7,6 +7,7 @@ package mime
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -21,18 +22,11 @@ var (
 	extensions   sync.Map   // map[string][]string; slice values are append-only.
 )
 
-func clearSyncMap(m *sync.Map) {
-	m.Range(func(k, _ interface{}) bool {
-		m.Delete(k)
-		return true
-	})
-}
-
 // setMimeTypes is used by initMime's non-test path, and by tests.
 func setMimeTypes(lowerExt, mixExt map[string]string) {
-	clearSyncMap(&mimeTypes)
-	clearSyncMap(&mimeTypesLower)
-	clearSyncMap(&extensions)
+	mimeTypes.Clear()
+	mimeTypesLower.Clear()
+	extensions.Clear()
 
 	for k, v := range lowerExt {
 		mimeTypesLower.Store(k, v)
@@ -49,7 +43,7 @@ func setMimeTypes(lowerExt, mixExt map[string]string) {
 			panic(err)
 		}
 		var exts []string
-		if ei, ok := extensions.Load(k); ok {
+		if ei, ok := extensions.Load(justType); ok {
 			exts = ei.([]string)
 		}
 		extensions.Store(justType, append(exts, k))
@@ -57,6 +51,7 @@ func setMimeTypes(lowerExt, mixExt map[string]string) {
 }
 
 var builtinTypesLower = map[string]string{
+	".avif": "image/avif",
 	".css":  "text/css; charset=utf-8",
 	".gif":  "image/gif",
 	".htm":  "text/html; charset=utf-8",
@@ -64,6 +59,7 @@ var builtinTypesLower = map[string]string{
 	".jpeg": "image/jpeg",
 	".jpg":  "image/jpeg",
 	".js":   "text/javascript; charset=utf-8",
+	".json": "application/json",
 	".mjs":  "text/javascript; charset=utf-8",
 	".pdf":  "application/pdf",
 	".png":  "image/png",
@@ -93,12 +89,14 @@ func initMime() {
 // Extensions are looked up first case-sensitively, then case-insensitively.
 //
 // The built-in table is small but on unix it is augmented by the local
-// system's mime.types file(s) if available under one or more of these
-// names:
+// system's MIME-info database or mime.types file(s) if available under one or
+// more of these names:
 //
-//   /etc/mime.types
-//   /etc/apache2/mime.types
-//   /etc/apache/mime.types
+//	/usr/local/share/mime/globs2
+//	/usr/share/mime/globs2
+//	/etc/mime.types
+//	/etc/apache2/mime.types
+//	/etc/apache/mime.types
 //
 // On Windows, MIME types are extracted from the registry.
 //
@@ -151,7 +149,9 @@ func ExtensionsByType(typ string) ([]string, error) {
 	if !ok {
 		return nil, nil
 	}
-	return append([]string{}, s.([]string)...), nil
+	ret := append([]string(nil), s.([]string)...)
+	slices.Sort(ret)
+	return ret, nil
 }
 
 // AddExtensionType sets the MIME type associated with

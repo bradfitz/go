@@ -192,6 +192,8 @@ func Atan(x complex128) complex128 {
 			return complex(math.NaN(), math.Copysign(0, im))
 		}
 		return complex(math.Copysign(math.Pi/2, re), math.Copysign(0, im))
+	case math.IsNaN(re) || math.IsNaN(im):
+		return NaN()
 	}
 	x2 := real(x) * real(x)
 	a := 1 - x2 - imag(x)*imag(x)

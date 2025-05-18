@@ -291,6 +291,35 @@ var tanh = []complex128{
 	(-1.0000000491604982429364892e+00 - 2.901873195374433112227349e-08i),
 }
 
+// huge values along the real axis for testing reducePi in Tan
+var hugeIn = []complex128{
+	1 << 28,
+	1 << 29,
+	1 << 30,
+	1 << 35,
+	-1 << 120,
+	1 << 240,
+	1 << 300,
+	-1 << 480,
+	1234567891234567 << 180,
+	-1234567891234567 << 300,
+}
+
+// Results for tanHuge[i] calculated with https://github.com/robpike/ivy
+// using 4096 bits of working precision.
+var tanHuge = []complex128{
+	5.95641897939639421,
+	-0.34551069233430392,
+	-0.78469661331920043,
+	0.84276385870875983,
+	0.40806638884180424,
+	-0.37603456702698076,
+	4.60901287677810962,
+	3.39135965054779932,
+	-6.76813854009065030,
+	-0.76417695016604922,
+}
+
 // special cases conform to C99 standard appendix G.6 Complex arithmetic
 var inf, nan = math.Inf(1), math.NaN()
 
@@ -891,7 +920,25 @@ func cTolerance(a, b complex128, e float64) bool {
 func cSoclose(a, b complex128, e float64) bool { return cTolerance(a, b, e) }
 func cVeryclose(a, b complex128) bool          { return cTolerance(a, b, 4e-16) }
 func cAlike(a, b complex128) bool {
-	return alike(real(a), real(b)) && alike(imag(a), imag(b))
+	var realAlike, imagAlike bool
+	if isExact(real(b)) {
+		realAlike = alike(real(a), real(b))
+	} else {
+		// Allow non-exact special cases to have errors in ULP.
+		realAlike = veryclose(real(a), real(b))
+	}
+	if isExact(imag(b)) {
+		imagAlike = alike(imag(a), imag(b))
+	} else {
+		// Allow non-exact special cases to have errors in ULP.
+		imagAlike = veryclose(imag(a), imag(b))
+	}
+	return realAlike && imagAlike
+}
+func isExact(x float64) bool {
+	// Special cases that should match exactly.  Other cases are multiples
+	// of Pi that may not be last bit identical on all platforms.
+	return math.IsNaN(x) || math.IsInf(x, 0) || x == 0 || x == 1 || x == -1
 }
 
 func TestAbs(t *testing.T) {
@@ -916,6 +963,10 @@ func TestAcos(t *testing.T) {
 		if f := Acos(v.in); !cAlike(v.want, f) {
 			t.Errorf("Acos(%g) = %g, want %g", v.in, f, v.want)
 		}
+		if math.IsNaN(imag(v.in)) || math.IsNaN(imag(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
+			continue
+		}
 		// Acos(Conj(z))  == Conj(Acos(z))
 		if f := Acos(Conj(v.in)); !cAlike(Conj(v.want), f) && !cAlike(v.in, Conj(v.in)) {
 			t.Errorf("Acos(%g) = %g, want %g", Conj(v.in), f, Conj(v.want))
@@ -936,6 +987,10 @@ func TestAcosh(t *testing.T) {
 	for _, v := range acoshSC {
 		if f := Acosh(v.in); !cAlike(v.want, f) {
 			t.Errorf("Acosh(%g) = %g, want %g", v.in, f, v.want)
+		}
+		if math.IsNaN(imag(v.in)) || math.IsNaN(imag(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
+			continue
 		}
 		// Acosh(Conj(z))  == Conj(Acosh(z))
 		if f := Acosh(Conj(v.in)); !cAlike(Conj(v.want), f) && !cAlike(v.in, Conj(v.in)) {
@@ -959,13 +1014,17 @@ func TestAsin(t *testing.T) {
 		if f := Asin(v.in); !cAlike(v.want, f) {
 			t.Errorf("Asin(%g) = %g, want %g", v.in, f, v.want)
 		}
-		if cAlike(-v.in, Conj(v.in)) && !cAlike(-v.want, Conj(v.want)) {
-			// The following conditions can't simultaneously be satisfied for this input.
+		if math.IsNaN(imag(v.in)) || math.IsNaN(imag(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
 			continue
 		}
 		// Asin(Conj(z))  == Asin(Sinh(z))
 		if f := Asin(Conj(v.in)); !cAlike(Conj(v.want), f) && !cAlike(v.in, Conj(v.in)) {
 			t.Errorf("Asin(%g) = %g, want %g", Conj(v.in), f, Conj(v.want))
+		}
+		if math.IsNaN(real(v.in)) || math.IsNaN(real(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
+			continue
 		}
 		// Asin(-z)  == -Asin(z)
 		if f := Asin(-v.in); !cAlike(-v.want, f) && !cAlike(v.in, -v.in) {
@@ -988,13 +1047,17 @@ func TestAsinh(t *testing.T) {
 		if f := Asinh(v.in); !cAlike(v.want, f) {
 			t.Errorf("Asinh(%g) = %g, want %g", v.in, f, v.want)
 		}
-		if cAlike(-v.in, Conj(v.in)) && !cAlike(-v.want, Conj(v.want)) {
-			// The following conditions can't simultaneously be satisfied for this input.
+		if math.IsNaN(imag(v.in)) || math.IsNaN(imag(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
 			continue
 		}
 		// Asinh(Conj(z))  == Asinh(Sinh(z))
 		if f := Asinh(Conj(v.in)); !cAlike(Conj(v.want), f) && !cAlike(v.in, Conj(v.in)) {
 			t.Errorf("Asinh(%g) = %g, want %g", Conj(v.in), f, Conj(v.want))
+		}
+		if math.IsNaN(real(v.in)) || math.IsNaN(real(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
+			continue
 		}
 		// Asinh(-z)  == -Asinh(z)
 		if f := Asinh(-v.in); !cAlike(-v.want, f) && !cAlike(v.in, -v.in) {
@@ -1017,13 +1080,17 @@ func TestAtan(t *testing.T) {
 		if f := Atan(v.in); !cAlike(v.want, f) {
 			t.Errorf("Atan(%g) = %g, want %g", v.in, f, v.want)
 		}
-		if cAlike(-v.in, Conj(v.in)) && !cAlike(-v.want, Conj(v.want)) {
-			// The following conditions can't simultaneously be satisfied for this input.
+		if math.IsNaN(imag(v.in)) || math.IsNaN(imag(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
 			continue
 		}
 		// Atan(Conj(z))  == Conj(Atan(z))
 		if f := Atan(Conj(v.in)); !cAlike(Conj(v.want), f) && !cAlike(v.in, Conj(v.in)) {
 			t.Errorf("Atan(%g) = %g, want %g", Conj(v.in), f, Conj(v.want))
+		}
+		if math.IsNaN(real(v.in)) || math.IsNaN(real(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
+			continue
 		}
 		// Atan(-z)  == -Atan(z)
 		if f := Atan(-v.in); !cAlike(-v.want, f) && !cAlike(v.in, -v.in) {
@@ -1046,13 +1113,17 @@ func TestAtanh(t *testing.T) {
 		if f := Atanh(v.in); !cAlike(v.want, f) {
 			t.Errorf("Atanh(%g) = %g, want %g", v.in, f, v.want)
 		}
-		if cAlike(-v.in, Conj(v.in)) && !cAlike(-v.want, Conj(v.want)) {
-			// The following conditions can't simultaneously be satisfied for this input.
+		if math.IsNaN(imag(v.in)) || math.IsNaN(imag(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
 			continue
 		}
 		// Atanh(Conj(z))  == Conj(Atanh(z))
 		if f := Atanh(Conj(v.in)); !cAlike(Conj(v.want), f) && !cAlike(v.in, Conj(v.in)) {
 			t.Errorf("Atanh(%g) = %g, want %g", Conj(v.in), f, Conj(v.want))
+		}
+		if math.IsNaN(real(v.in)) || math.IsNaN(real(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
+			continue
 		}
 		// Atanh(-z)  == -Atanh(z)
 		if f := Atanh(-v.in); !cAlike(-v.want, f) && !cAlike(v.in, -v.in) {
@@ -1087,13 +1158,17 @@ func TestCos(t *testing.T) {
 		if f := Cos(v.in); !cAlike(v.want, f) {
 			t.Errorf("Cos(%g) = %g, want %g", v.in, f, v.want)
 		}
-		if cAlike(-v.in, Conj(v.in)) && !cAlike(v.want, Conj(v.want)) {
-			// The following conditions can't simultaneously be satisfied for this input.
+		if math.IsNaN(imag(v.in)) || math.IsNaN(imag(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
 			continue
 		}
 		// Cos(Conj(z))  == Cos(Cosh(z))
 		if f := Cos(Conj(v.in)); !cAlike(Conj(v.want), f) && !cAlike(v.in, Conj(v.in)) {
 			t.Errorf("Cos(%g) = %g, want %g", Conj(v.in), f, Conj(v.want))
+		}
+		if math.IsNaN(real(v.in)) || math.IsNaN(real(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
+			continue
 		}
 		// Cos(-z)  == Cos(z)
 		if f := Cos(-v.in); !cAlike(v.want, f) && !cAlike(v.in, -v.in) {
@@ -1111,13 +1186,17 @@ func TestCosh(t *testing.T) {
 		if f := Cosh(v.in); !cAlike(v.want, f) {
 			t.Errorf("Cosh(%g) = %g, want %g", v.in, f, v.want)
 		}
-		if cAlike(-v.in, Conj(v.in)) && !cAlike(v.want, Conj(v.want)) {
-			// The following conditions can't simultaneously be satisfied for this input.
+		if math.IsNaN(imag(v.in)) || math.IsNaN(imag(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
 			continue
 		}
 		// Cosh(Conj(z))  == Conj(Cosh(z))
 		if f := Cosh(Conj(v.in)); !cAlike(Conj(v.want), f) && !cAlike(v.in, Conj(v.in)) {
 			t.Errorf("Cosh(%g) = %g, want %g", Conj(v.in), f, Conj(v.want))
+		}
+		if math.IsNaN(real(v.in)) || math.IsNaN(real(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
+			continue
 		}
 		// Cosh(-z)  == Cosh(z)
 		if f := Cosh(-v.in); !cAlike(v.want, f) && !cAlike(v.in, -v.in) {
@@ -1134,6 +1213,10 @@ func TestExp(t *testing.T) {
 	for _, v := range expSC {
 		if f := Exp(v.in); !cAlike(v.want, f) {
 			t.Errorf("Exp(%g) = %g, want %g", v.in, f, v.want)
+		}
+		if math.IsNaN(imag(v.in)) || math.IsNaN(imag(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
+			continue
 		}
 		// Exp(Conj(z))  == Exp(Cosh(z))
 		if f := Exp(Conj(v.in)); !cAlike(Conj(v.want), f) && !cAlike(v.in, Conj(v.in)) {
@@ -1158,6 +1241,10 @@ func TestLog(t *testing.T) {
 		if f := Log(v.in); !cAlike(v.want, f) {
 			t.Errorf("Log(%g) = %g, want %g", v.in, f, v.want)
 		}
+		if math.IsNaN(imag(v.in)) || math.IsNaN(imag(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
+			continue
+		}
 		// Log(Conj(z))  == Conj(Log(z))
 		if f := Log(Conj(v.in)); !cAlike(Conj(v.want), f) && !cAlike(v.in, Conj(v.in)) {
 			t.Errorf("Log(%g) = %g, want %g", Conj(v.in), f, Conj(v.want))
@@ -1178,6 +1265,10 @@ func TestLog10(t *testing.T) {
 	for _, v := range log10SC {
 		if f := Log10(v.in); !cAlike(v.want, f) {
 			t.Errorf("Log10(%g) = %g, want %g", v.in, f, v.want)
+		}
+		if math.IsNaN(imag(v.in)) || math.IsNaN(imag(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
+			continue
 		}
 		// Log10(Conj(z))  == Conj(Log10(z))
 		if f := Log10(Conj(v.in)); !cAlike(Conj(v.want), f) && !cAlike(v.in, Conj(v.in)) {
@@ -1250,14 +1341,17 @@ func TestSin(t *testing.T) {
 		if f := Sin(v.in); !cAlike(v.want, f) {
 			t.Errorf("Sin(%g) = %g, want %g", v.in, f, v.want)
 		}
-
-		if cAlike(-v.in, Conj(v.in)) && !cAlike(-v.want, Conj(v.want)) {
-			// The following conditions can't simultaneously be satisfied for this input.
+		if math.IsNaN(imag(v.in)) || math.IsNaN(imag(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
 			continue
 		}
 		// Sin(Conj(z))  == Conj(Sin(z))
 		if f := Sin(Conj(v.in)); !cAlike(Conj(v.want), f) && !cAlike(v.in, Conj(v.in)) {
 			t.Errorf("Sinh(%g) = %g, want %g", Conj(v.in), f, Conj(v.want))
+		}
+		if math.IsNaN(real(v.in)) || math.IsNaN(real(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
+			continue
 		}
 		// Sin(-z)  == -Sin(z)
 		if f := Sin(-v.in); !cAlike(-v.want, f) && !cAlike(v.in, -v.in) {
@@ -1275,13 +1369,17 @@ func TestSinh(t *testing.T) {
 		if f := Sinh(v.in); !cAlike(v.want, f) {
 			t.Errorf("Sinh(%g) = %g, want %g", v.in, f, v.want)
 		}
-		if cAlike(-v.in, Conj(v.in)) && !cAlike(-v.want, Conj(v.want)) {
-			// The following conditions can't simultaneously be satisfied for this input.
+		if math.IsNaN(imag(v.in)) || math.IsNaN(imag(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
 			continue
 		}
 		// Sinh(Conj(z))  == Conj(Sinh(z))
 		if f := Sinh(Conj(v.in)); !cAlike(Conj(v.want), f) && !cAlike(v.in, Conj(v.in)) {
 			t.Errorf("Sinh(%g) = %g, want %g", Conj(v.in), f, Conj(v.want))
+		}
+		if math.IsNaN(real(v.in)) || math.IsNaN(real(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
+			continue
 		}
 		// Sinh(-z)  == -Sinh(z)
 		if f := Sinh(-v.in); !cAlike(-v.want, f) && !cAlike(v.in, -v.in) {
@@ -1298,6 +1396,10 @@ func TestSqrt(t *testing.T) {
 	for _, v := range sqrtSC {
 		if f := Sqrt(v.in); !cAlike(v.want, f) {
 			t.Errorf("Sqrt(%g) = %g, want %g", v.in, f, v.want)
+		}
+		if math.IsNaN(imag(v.in)) || math.IsNaN(imag(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
+			continue
 		}
 		// Sqrt(Conj(z)) == Conj(Sqrt(z))
 		if f := Sqrt(Conj(v.in)); !cAlike(Conj(v.want), f) && !cAlike(v.in, Conj(v.in)) {
@@ -1320,13 +1422,17 @@ func TestTan(t *testing.T) {
 		if f := Tan(v.in); !cAlike(v.want, f) {
 			t.Errorf("Tan(%g) = %g, want %g", v.in, f, v.want)
 		}
-		if cAlike(-v.in, Conj(v.in)) && !cAlike(-v.want, Conj(v.want)) {
-			// The following conditions can't simultaneously be satisfied for this input.
+		if math.IsNaN(imag(v.in)) || math.IsNaN(imag(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
 			continue
 		}
 		// Tan(Conj(z))  == Conj(Tan(z))
 		if f := Tan(Conj(v.in)); !cAlike(Conj(v.want), f) && !cAlike(v.in, Conj(v.in)) {
 			t.Errorf("Tan(%g) = %g, want %g", Conj(v.in), f, Conj(v.want))
+		}
+		if math.IsNaN(real(v.in)) || math.IsNaN(real(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
+			continue
 		}
 		// Tan(-z)  == -Tan(z)
 		if f := Tan(-v.in); !cAlike(-v.want, f) && !cAlike(v.in, -v.in) {
@@ -1344,13 +1450,17 @@ func TestTanh(t *testing.T) {
 		if f := Tanh(v.in); !cAlike(v.want, f) {
 			t.Errorf("Tanh(%g) = %g, want %g", v.in, f, v.want)
 		}
-		if cAlike(-v.in, Conj(v.in)) && !cAlike(-v.want, Conj(v.want)) {
-			// The following conditions can't simultaneously be satisfied for this input.
+		if math.IsNaN(imag(v.in)) || math.IsNaN(imag(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
 			continue
 		}
 		// Tanh(Conj(z))  == Conj(Tanh(z))
 		if f := Tanh(Conj(v.in)); !cAlike(Conj(v.want), f) && !cAlike(v.in, Conj(v.in)) {
 			t.Errorf("Tanh(%g) = %g, want %g", Conj(v.in), f, Conj(v.want))
+		}
+		if math.IsNaN(real(v.in)) || math.IsNaN(real(v.want)) {
+			// Negating NaN is undefined with regard to the sign bit produced.
+			continue
 		}
 		// Tanh(-z)  == -Tanh(z)
 		if f := Tanh(-v.in); !cAlike(-v.want, f) && !cAlike(v.in, -v.in) {

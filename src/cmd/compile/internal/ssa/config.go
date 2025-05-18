@@ -5,9 +5,11 @@
 package ssa
 
 import (
+	"cmd/compile/internal/abi"
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
 	"cmd/internal/obj"
-	"cmd/internal/objabi"
 	"cmd/internal/src"
 )
 
@@ -19,31 +21,43 @@ type Config struct {
 	PtrSize        int64  // 4 or 8; copy of cmd/internal/sys.Arch.PtrSize
 	RegSize        int64  // 4 or 8; copy of cmd/internal/sys.Arch.RegSize
 	Types          Types
-	lowerBlock     blockRewriter // lowering function
-	lowerValue     valueRewriter // lowering function
-	splitLoad      valueRewriter // function for splitting merged load ops; only used on some architectures
-	registers      []Register    // machine registers
-	gpRegMask      regMask       // general purpose integer register mask
-	fpRegMask      regMask       // floating point register mask
-	fp32RegMask    regMask       // floating point register mask
-	fp64RegMask    regMask       // floating point register mask
-	specialRegMask regMask       // special register mask
-	GCRegMap       []*Register   // garbage collector register map, by GC register index
-	FPReg          int8          // register number of frame pointer, -1 if not used
-	LinkReg        int8          // register number of link register if it is a general purpose register, -1 if not used
-	hasGReg        bool          // has hardware g register
-	ctxt           *obj.Link     // Generic arch information
-	optimize       bool          // Do optimization
-	noDuffDevice   bool          // Don't use Duff's device
-	useSSE         bool          // Use SSE for non-float operations
-	useAvg         bool          // Use optimizations that need Avg* operations
-	useHmul        bool          // Use optimizations that need Hmul* operations
-	use387         bool          // GO386=387
-	SoftFloat      bool          //
-	Race           bool          // race detector enabled
-	NeedsFpScratch bool          // No direct move between GP and FP register sets
-	BigEndian      bool          //
-	UseFMA         bool          // Use hardware FMA operation
+	lowerBlock     blockRewriter  // block lowering function, first round
+	lowerValue     valueRewriter  // value lowering function, first round
+	lateLowerBlock blockRewriter  // block lowering function that needs to be run after the first round; only used on some architectures
+	lateLowerValue valueRewriter  // value lowering function that needs to be run after the first round; only used on some architectures
+	splitLoad      valueRewriter  // function for splitting merged load ops; only used on some architectures
+	registers      []Register     // machine registers
+	gpRegMask      regMask        // general purpose integer register mask
+	fpRegMask      regMask        // floating point register mask
+	fp32RegMask    regMask        // floating point register mask
+	fp64RegMask    regMask        // floating point register mask
+	specialRegMask regMask        // special register mask
+	intParamRegs   []int8         // register numbers of integer param (in/out) registers
+	floatParamRegs []int8         // register numbers of floating param (in/out) registers
+	ABI1           *abi.ABIConfig // "ABIInternal" under development // TODO change comment when this becomes current
+	ABI0           *abi.ABIConfig
+	FPReg          int8      // register number of frame pointer, -1 if not used
+	LinkReg        int8      // register number of link register if it is a general purpose register, -1 if not used
+	hasGReg        bool      // has hardware g register
+	ctxt           *obj.Link // Generic arch information
+	optimize       bool      // Do optimization
+	useAvg         bool      // Use optimizations that need Avg* operations
+	useHmul        bool      // Use optimizations that need Hmul* operations
+	SoftFloat      bool      //
+	Race           bool      // race detector enabled
+	BigEndian      bool      //
+	unalignedOK    bool      // Unaligned loads/stores are ok
+	haveBswap64    bool      // architecture implements Bswap64
+	haveBswap32    bool      // architecture implements Bswap32
+	haveBswap16    bool      // architecture implements Bswap16
+
+	// mulRecipes[x] = function to build v * x from v.
+	mulRecipes map[int64]mulRecipe
+}
+
+type mulRecipe struct {
+	cost  int
+	build func(*Value, *Value) *Value // build(m, v) returns v * x built at m.
 }
 
 type (
@@ -119,7 +133,7 @@ type Logger interface {
 	// some logging calls account for more than a few heap allocations.
 	Log() bool
 
-	// Fatal reports a compiler error and exits.
+	// Fatalf reports a compiler error and exits.
 	Fatalf(pos src.XPos, msg string, args ...interface{})
 
 	// Warnl writes compiler messages in the form expected by "errorcheck" tests
@@ -130,38 +144,14 @@ type Logger interface {
 }
 
 type Frontend interface {
-	CanSSA(t *types.Type) bool
-
 	Logger
 
 	// StringData returns a symbol pointing to the given string's contents.
-	StringData(string) interface{} // returns *gc.Sym
-
-	// Auto returns a Node for an auto variable of the given type.
-	// The SSA compiler uses this function to allocate space for spills.
-	Auto(src.XPos, *types.Type) GCNode
+	StringData(string) *obj.LSym
 
 	// Given the name for a compound type, returns the name we should use
 	// for the parts of that compound type.
-	SplitString(LocalSlot) (LocalSlot, LocalSlot)
-	SplitInterface(LocalSlot) (LocalSlot, LocalSlot)
-	SplitSlice(LocalSlot) (LocalSlot, LocalSlot, LocalSlot)
-	SplitComplex(LocalSlot) (LocalSlot, LocalSlot)
-	SplitStruct(LocalSlot, int) LocalSlot
-	SplitArray(LocalSlot) LocalSlot              // array must be length 1
-	SplitInt64(LocalSlot) (LocalSlot, LocalSlot) // returns (hi, lo)
-
-	// DerefItab dereferences an itab function
-	// entry, given the symbol of the itab and
-	// the byte offset of the function pointer.
-	// It may return nil.
-	DerefItab(sym *obj.LSym, offset int64) *obj.LSym
-
-	// Line returns a string describing the given position.
-	Line(src.XPos) string
-
-	// AllocFrame assigns frame offsets to all live auto variables.
-	AllocFrame(f *Func)
+	SplitSlot(parent *LocalSlot, suffix string, offset int64, t *types.Type) LocalSlot
 
 	// Syslook returns a symbol of the runtime function/variable with the
 	// given name.
@@ -170,31 +160,12 @@ type Frontend interface {
 	// UseWriteBarrier reports whether write barrier is enabled
 	UseWriteBarrier() bool
 
-	// SetWBPos indicates that a write barrier has been inserted
-	// in this function at position pos.
-	SetWBPos(pos src.XPos)
+	// Func returns the ir.Func of the function being compiled.
+	Func() *ir.Func
 }
-
-// interface used to hold a *gc.Node (a stack variable).
-// We'd use *gc.Node directly but that would lead to an import cycle.
-type GCNode interface {
-	Typ() *types.Type
-	String() string
-	IsSynthetic() bool
-	IsAutoTmp() bool
-	StorageClass() StorageClass
-}
-
-type StorageClass uint8
-
-const (
-	ClassAuto     StorageClass = iota // local stack variable
-	ClassParam                        // argument
-	ClassParamOut                     // return value
-)
 
 // NewConfig returns a new configuration object for the given architecture.
-func NewConfig(arch string, types Types, ctxt *obj.Link, optimize bool) *Config {
+func NewConfig(arch string, types Types, ctxt *obj.Link, optimize, softfloat bool) *Config {
 	c := &Config{arch: arch, Types: types}
 	c.useAvg = true
 	c.useHmul = true
@@ -204,13 +175,22 @@ func NewConfig(arch string, types Types, ctxt *obj.Link, optimize bool) *Config 
 		c.RegSize = 8
 		c.lowerBlock = rewriteBlockAMD64
 		c.lowerValue = rewriteValueAMD64
+		c.lateLowerBlock = rewriteBlockAMD64latelower
+		c.lateLowerValue = rewriteValueAMD64latelower
 		c.splitLoad = rewriteValueAMD64splitload
 		c.registers = registersAMD64[:]
 		c.gpRegMask = gpRegMaskAMD64
 		c.fpRegMask = fpRegMaskAMD64
+		c.specialRegMask = specialRegMaskAMD64
+		c.intParamRegs = paramIntRegAMD64
+		c.floatParamRegs = paramFloatRegAMD64
 		c.FPReg = framepointerRegAMD64
 		c.LinkReg = linkRegAMD64
-		c.hasGReg = false
+		c.hasGReg = true
+		c.unalignedOK = true
+		c.haveBswap64 = true
+		c.haveBswap32 = true
+		c.haveBswap16 = true
 	case "386":
 		c.PtrSize = 4
 		c.RegSize = 4
@@ -223,6 +203,9 @@ func NewConfig(arch string, types Types, ctxt *obj.Link, optimize bool) *Config 
 		c.FPReg = framepointerReg386
 		c.LinkReg = linkReg386
 		c.hasGReg = false
+		c.unalignedOK = true
+		c.haveBswap32 = true
+		c.haveBswap16 = true
 	case "arm":
 		c.PtrSize = 4
 		c.RegSize = 4
@@ -239,13 +222,20 @@ func NewConfig(arch string, types Types, ctxt *obj.Link, optimize bool) *Config 
 		c.RegSize = 8
 		c.lowerBlock = rewriteBlockARM64
 		c.lowerValue = rewriteValueARM64
+		c.lateLowerBlock = rewriteBlockARM64latelower
+		c.lateLowerValue = rewriteValueARM64latelower
 		c.registers = registersARM64[:]
 		c.gpRegMask = gpRegMaskARM64
 		c.fpRegMask = fpRegMaskARM64
+		c.intParamRegs = paramIntRegARM64
+		c.floatParamRegs = paramFloatRegARM64
 		c.FPReg = framepointerRegARM64
 		c.LinkReg = linkRegARM64
 		c.hasGReg = true
-		c.noDuffDevice = objabi.GOOS == "darwin" // darwin linker cannot handle BR26 reloc with non-zero addend
+		c.unalignedOK = true
+		c.haveBswap64 = true
+		c.haveBswap32 = true
+		c.haveBswap16 = true
 	case "ppc64":
 		c.BigEndian = true
 		fallthrough
@@ -254,13 +244,25 @@ func NewConfig(arch string, types Types, ctxt *obj.Link, optimize bool) *Config 
 		c.RegSize = 8
 		c.lowerBlock = rewriteBlockPPC64
 		c.lowerValue = rewriteValuePPC64
+		c.lateLowerBlock = rewriteBlockPPC64latelower
+		c.lateLowerValue = rewriteValuePPC64latelower
 		c.registers = registersPPC64[:]
 		c.gpRegMask = gpRegMaskPPC64
 		c.fpRegMask = fpRegMaskPPC64
+		c.specialRegMask = specialRegMaskPPC64
+		c.intParamRegs = paramIntRegPPC64
+		c.floatParamRegs = paramFloatRegPPC64
 		c.FPReg = framepointerRegPPC64
 		c.LinkReg = linkRegPPC64
-		c.noDuffDevice = true // TODO: Resolve PPC64 DuffDevice (has zero, but not copy)
 		c.hasGReg = true
+		c.unalignedOK = true
+		// Note: ppc64 has register bswap ops only when GOPPC64>=10.
+		// But it has bswap+load and bswap+store ops for all ppc64 variants.
+		// That is the sense we're using them here - they are only used
+		// in contexts where they can be merged with a load or store.
+		c.haveBswap64 = true
+		c.haveBswap32 = true
+		c.haveBswap16 = true
 	case "mips64":
 		c.BigEndian = true
 		fallthrough
@@ -276,6 +278,20 @@ func NewConfig(arch string, types Types, ctxt *obj.Link, optimize bool) *Config 
 		c.FPReg = framepointerRegMIPS64
 		c.LinkReg = linkRegMIPS64
 		c.hasGReg = true
+	case "loong64":
+		c.PtrSize = 8
+		c.RegSize = 8
+		c.lowerBlock = rewriteBlockLOONG64
+		c.lowerValue = rewriteValueLOONG64
+		c.registers = registersLOONG64[:]
+		c.gpRegMask = gpRegMaskLOONG64
+		c.fpRegMask = fpRegMaskLOONG64
+		c.intParamRegs = paramIntRegLOONG64
+		c.floatParamRegs = paramFloatRegLOONG64
+		c.FPReg = framepointerRegLOONG64
+		c.LinkReg = linkRegLOONG64
+		c.hasGReg = true
+		c.unalignedOK = true
 	case "s390x":
 		c.PtrSize = 8
 		c.RegSize = 8
@@ -287,8 +303,11 @@ func NewConfig(arch string, types Types, ctxt *obj.Link, optimize bool) *Config 
 		c.FPReg = framepointerRegS390X
 		c.LinkReg = linkRegS390X
 		c.hasGReg = true
-		c.noDuffDevice = true
 		c.BigEndian = true
+		c.unalignedOK = true
+		c.haveBswap64 = true
+		c.haveBswap32 = true
+		c.haveBswap16 = true // only for loads&stores, see ppc64 comment
 	case "mips":
 		c.BigEndian = true
 		fallthrough
@@ -304,7 +323,20 @@ func NewConfig(arch string, types Types, ctxt *obj.Link, optimize bool) *Config 
 		c.FPReg = framepointerRegMIPS
 		c.LinkReg = linkRegMIPS
 		c.hasGReg = true
-		c.noDuffDevice = true
+	case "riscv64":
+		c.PtrSize = 8
+		c.RegSize = 8
+		c.lowerBlock = rewriteBlockRISCV64
+		c.lowerValue = rewriteValueRISCV64
+		c.lateLowerBlock = rewriteBlockRISCV64latelower
+		c.lateLowerValue = rewriteValueRISCV64latelower
+		c.registers = registersRISCV64[:]
+		c.gpRegMask = gpRegMaskRISCV64
+		c.fpRegMask = fpRegMaskRISCV64
+		c.intParamRegs = paramIntRegRISCV64
+		c.floatParamRegs = paramFloatRegRISCV64
+		c.FPReg = framepointerRegRISCV64
+		c.hasGReg = true
 	case "wasm":
 		c.PtrSize = 8
 		c.RegSize = 8
@@ -318,7 +350,6 @@ func NewConfig(arch string, types Types, ctxt *obj.Link, optimize bool) *Config 
 		c.FPReg = framepointerRegWasm
 		c.LinkReg = linkRegWasm
 		c.hasGReg = true
-		c.noDuffDevice = true
 		c.useAvg = false
 		c.useHmul = false
 	default:
@@ -326,20 +357,13 @@ func NewConfig(arch string, types Types, ctxt *obj.Link, optimize bool) *Config 
 	}
 	c.ctxt = ctxt
 	c.optimize = optimize
-	c.useSSE = true
-	c.UseFMA = true
-
-	// On Plan 9, floating point operations are not allowed in note handler.
-	if objabi.GOOS == "plan9" {
-		// Don't use FMA on Plan 9
-		c.UseFMA = false
-
-		// Don't use Duff's device and SSE on Plan 9 AMD64.
-		if arch == "amd64" {
-			c.noDuffDevice = true
-			c.useSSE = false
-		}
+	c.SoftFloat = softfloat
+	if softfloat {
+		c.floatParamRegs = nil // no FP registers in softfloat mode
 	}
+
+	c.ABI0 = abi.NewABIConfig(0, 0, ctxt.Arch.FixedFrameSize, 0)
+	c.ABI1 = abi.NewABIConfig(len(c.intParamRegs), len(c.floatParamRegs), ctxt.Arch.FixedFrameSize, 1)
 
 	if ctxt.Flag_shared {
 		// LoweredWB is secretly a CALL and CALLs on 386 in
@@ -348,27 +372,273 @@ func NewConfig(arch string, types Types, ctxt *obj.Link, optimize bool) *Config 
 		opcodeTable[Op386LoweredWB].reg.clobbers |= 1 << 3 // BX
 	}
 
-	// Create the GC register map index.
-	// TODO: This is only used for debug printing. Maybe export config.registers?
-	gcRegMapSize := int16(0)
-	for _, r := range c.registers {
-		if r.gcNum+1 > gcRegMapSize {
-			gcRegMapSize = r.gcNum + 1
-		}
-	}
-	c.GCRegMap = make([]*Register, gcRegMapSize)
-	for i, r := range c.registers {
-		if r.gcNum != -1 {
-			c.GCRegMap[r.gcNum] = &c.registers[i]
-		}
-	}
+	c.buildRecipes(arch)
 
 	return c
 }
 
-func (c *Config) Set387(b bool) {
-	c.NeedsFpScratch = b
-	c.use387 = b
+func (c *Config) Ctxt() *obj.Link { return c.ctxt }
+
+func (c *Config) haveByteSwap(size int64) bool {
+	switch size {
+	case 8:
+		return c.haveBswap64
+	case 4:
+		return c.haveBswap32
+	case 2:
+		return c.haveBswap16
+	default:
+		base.Fatalf("bad size %d\n", size)
+		return false
+	}
 }
 
-func (c *Config) Ctxt() *obj.Link { return c.ctxt }
+func (c *Config) buildRecipes(arch string) {
+	// Information for strength-reducing multiplies.
+	type linearCombo struct {
+		// we can compute a*x+b*y in one instruction
+		a, b int64
+		// cost, in arbitrary units (tenths of cycles, usually)
+		cost int
+		// builds SSA value for a*x+b*y. Use the position
+		// information from m.
+		build func(m, x, y *Value) *Value
+	}
+
+	// List all the linear combination instructions we have.
+	var linearCombos []linearCombo
+	r := func(a, b int64, cost int, build func(m, x, y *Value) *Value) {
+		linearCombos = append(linearCombos, linearCombo{a: a, b: b, cost: cost, build: build})
+	}
+	var mulCost int
+	switch arch {
+	case "amd64":
+		// Assumes that the following costs from https://gmplib.org/~tege/x86-timing.pdf:
+		//    1 - addq, shlq, leaq, negq, subq
+		//    3 - imulq
+		// These costs limit the rewrites to two instructions.
+		// Operations which have to happen in place (and thus
+		// may require a reg-reg move) score slightly higher.
+		mulCost = 30
+		// add
+		r(1, 1, 10,
+			func(m, x, y *Value) *Value {
+				v := m.Block.NewValue2(m.Pos, OpAMD64ADDQ, m.Type, x, y)
+				if m.Type.Size() == 4 {
+					v.Op = OpAMD64ADDL
+				}
+				return v
+			})
+		// neg
+		r(-1, 0, 11,
+			func(m, x, y *Value) *Value {
+				v := m.Block.NewValue1(m.Pos, OpAMD64NEGQ, m.Type, x)
+				if m.Type.Size() == 4 {
+					v.Op = OpAMD64NEGL
+				}
+				return v
+			})
+		// sub
+		r(1, -1, 11,
+			func(m, x, y *Value) *Value {
+				v := m.Block.NewValue2(m.Pos, OpAMD64SUBQ, m.Type, x, y)
+				if m.Type.Size() == 4 {
+					v.Op = OpAMD64SUBL
+				}
+				return v
+			})
+		// lea
+		r(1, 2, 10,
+			func(m, x, y *Value) *Value {
+				v := m.Block.NewValue2(m.Pos, OpAMD64LEAQ2, m.Type, x, y)
+				if m.Type.Size() == 4 {
+					v.Op = OpAMD64LEAL2
+				}
+				return v
+			})
+		r(1, 4, 10,
+			func(m, x, y *Value) *Value {
+				v := m.Block.NewValue2(m.Pos, OpAMD64LEAQ4, m.Type, x, y)
+				if m.Type.Size() == 4 {
+					v.Op = OpAMD64LEAL4
+				}
+				return v
+			})
+		r(1, 8, 10,
+			func(m, x, y *Value) *Value {
+				v := m.Block.NewValue2(m.Pos, OpAMD64LEAQ8, m.Type, x, y)
+				if m.Type.Size() == 4 {
+					v.Op = OpAMD64LEAL8
+				}
+				return v
+			})
+		// regular shifts
+		for i := 2; i < 64; i++ {
+			r(1<<i, 0, 11,
+				func(m, x, y *Value) *Value {
+					v := m.Block.NewValue1I(m.Pos, OpAMD64SHLQconst, m.Type, int64(i), x)
+					if m.Type.Size() == 4 {
+						v.Op = OpAMD64SHLLconst
+					}
+					return v
+				})
+		}
+
+	case "arm64":
+		// Rationale (for M2 ultra):
+		// - multiply is 3 cycles.
+		// - add/neg/sub/shift are 1 cycle.
+		// - add/neg/sub+shiftLL are 2 cycles.
+		// We break ties against the multiply because using a
+		// multiply also needs to load the constant into a register.
+		// (It's 3 cycles and 2 instructions either way, but the
+		// linear combo one might use 1 less register.)
+		// The multiply constant might get lifted out of a loop though. Hmm....
+		// Other arm64 chips have different tradeoffs.
+		// Some chip's add+shift instructions are 1 cycle for shifts up to 4
+		// and 2 cycles for shifts bigger than 4. So weight the larger shifts
+		// a bit more.
+		// TODO: figure out a happy medium.
+		mulCost = 35
+		// add
+		r(1, 1, 10,
+			func(m, x, y *Value) *Value {
+				return m.Block.NewValue2(m.Pos, OpARM64ADD, m.Type, x, y)
+			})
+		// neg
+		r(-1, 0, 10,
+			func(m, x, y *Value) *Value {
+				return m.Block.NewValue1(m.Pos, OpARM64NEG, m.Type, x)
+			})
+		// sub
+		r(1, -1, 10,
+			func(m, x, y *Value) *Value {
+				return m.Block.NewValue2(m.Pos, OpARM64SUB, m.Type, x, y)
+			})
+		// regular shifts
+		for i := 1; i < 64; i++ {
+			c := 10
+			if i == 1 {
+				// Prefer x<<1 over x+x.
+				// Note that we eventually reverse this decision in ARM64latelower.rules,
+				// but this makes shift combining rules in ARM64.rules simpler.
+				c--
+			}
+			r(1<<i, 0, c,
+				func(m, x, y *Value) *Value {
+					return m.Block.NewValue1I(m.Pos, OpARM64SLLconst, m.Type, int64(i), x)
+				})
+		}
+		// ADDshiftLL
+		for i := 1; i < 64; i++ {
+			c := 20
+			if i > 4 {
+				c++
+			}
+			r(1, 1<<i, c,
+				func(m, x, y *Value) *Value {
+					return m.Block.NewValue2I(m.Pos, OpARM64ADDshiftLL, m.Type, int64(i), x, y)
+				})
+		}
+		// NEGshiftLL
+		for i := 1; i < 64; i++ {
+			c := 20
+			if i > 4 {
+				c++
+			}
+			r(-1<<i, 0, c,
+				func(m, x, y *Value) *Value {
+					return m.Block.NewValue1I(m.Pos, OpARM64NEGshiftLL, m.Type, int64(i), x)
+				})
+		}
+		// SUBshiftLL
+		for i := 1; i < 64; i++ {
+			c := 20
+			if i > 4 {
+				c++
+			}
+			r(1, -1<<i, c,
+				func(m, x, y *Value) *Value {
+					return m.Block.NewValue2I(m.Pos, OpARM64SUBshiftLL, m.Type, int64(i), x, y)
+				})
+		}
+	}
+
+	c.mulRecipes = map[int64]mulRecipe{}
+
+	// Single-instruction recipes.
+	// The only option for the input value(s) is v.
+	for _, combo := range linearCombos {
+		x := combo.a + combo.b
+		cost := combo.cost
+		old := c.mulRecipes[x]
+		if (old.build == nil || cost < old.cost) && cost < mulCost {
+			c.mulRecipes[x] = mulRecipe{cost: cost, build: func(m, v *Value) *Value {
+				return combo.build(m, v, v)
+			}}
+		}
+	}
+	// Two-instruction recipes.
+	// A: Both of the outer's inputs are from the same single-instruction recipe.
+	// B: First input is v and the second is from a single-instruction recipe.
+	// C: Second input is v and the first is from a single-instruction recipe.
+	// A is slightly preferred because it often needs 1 less register, so it
+	// goes first.
+
+	// A
+	for _, inner := range linearCombos {
+		for _, outer := range linearCombos {
+			x := (inner.a + inner.b) * (outer.a + outer.b)
+			cost := inner.cost + outer.cost
+			old := c.mulRecipes[x]
+			if (old.build == nil || cost < old.cost) && cost < mulCost {
+				c.mulRecipes[x] = mulRecipe{cost: cost, build: func(m, v *Value) *Value {
+					v = inner.build(m, v, v)
+					return outer.build(m, v, v)
+				}}
+			}
+		}
+	}
+
+	// B
+	for _, inner := range linearCombos {
+		for _, outer := range linearCombos {
+			x := outer.a + outer.b*(inner.a+inner.b)
+			cost := inner.cost + outer.cost
+			old := c.mulRecipes[x]
+			if (old.build == nil || cost < old.cost) && cost < mulCost {
+				c.mulRecipes[x] = mulRecipe{cost: cost, build: func(m, v *Value) *Value {
+					return outer.build(m, v, inner.build(m, v, v))
+				}}
+			}
+		}
+	}
+
+	// C
+	for _, inner := range linearCombos {
+		for _, outer := range linearCombos {
+			x := outer.a*(inner.a+inner.b) + outer.b
+			cost := inner.cost + outer.cost
+			old := c.mulRecipes[x]
+			if (old.build == nil || cost < old.cost) && cost < mulCost {
+				c.mulRecipes[x] = mulRecipe{cost: cost, build: func(m, v *Value) *Value {
+					return outer.build(m, inner.build(m, v, v), v)
+				}}
+			}
+		}
+	}
+
+	// These cases should be handled specially by rewrite rules.
+	// (Otherwise v * 1 == (neg (neg v)))
+	delete(c.mulRecipes, 0)
+	delete(c.mulRecipes, 1)
+
+	// Currently we assume that it doesn't help to do 3 linear
+	// combination instructions.
+
+	// Currently:
+	// len(c.mulRecipes) == 5984 on arm64
+	//                       680 on amd64
+	// This function takes ~2.5ms on arm64.
+	//println(len(c.mulRecipes))
+}

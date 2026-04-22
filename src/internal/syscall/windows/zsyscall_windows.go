@@ -363,6 +363,15 @@ func GetCurrentThread() (pseudoHandle syscall.Handle, err error) {
 }
 
 func GetFileInformationByHandleEx(handle syscall.Handle, class uint32, info *byte, bufsize uint32) (err error) {
+	// Vista+. On older systems (ReactOS), report ERROR_NO_MORE_FILES so the
+	// os.ReadDir code path cleanly treats the directory as empty. This loses
+	// directory enumeration on those platforms but prevents a hard panic on
+	// otherwise-valid code paths.
+	// TODO: implement a FindFirstFileW/FindNextFileW fallback for full
+	// directory-listing support.
+	if fErr := procGetFileInformationByHandleEx.Find(); fErr != nil {
+		return syscall.ERROR_NO_MORE_FILES
+	}
 	r1, _, e1 := syscall.SyscallN(procGetFileInformationByHandleEx.Addr(), uintptr(handle), uintptr(class), uintptr(unsafe.Pointer(info)), uintptr(bufsize))
 	if r1 == 0 {
 		err = errnoErr(e1)
@@ -427,6 +436,11 @@ func GetTempPath2(buflen uint32, buf *uint16) (n uint32, err error) {
 }
 
 func GetVolumeInformationByHandle(file syscall.Handle, volumeNameBuffer *uint16, volumeNameSize uint32, volumeNameSerialNumber *uint32, maximumComponentLength *uint32, fileSystemFlags *uint32, fileSystemNameBuffer *uint16, fileSystemNameSize uint32) (err error) {
+	// Vista+. Return ERROR_PROC_NOT_FOUND gracefully on older systems
+	// (ReactOS/XP) so callers can fall back rather than panicking.
+	if fErr := procGetVolumeInformationByHandleW.Find(); fErr != nil {
+		return syscall.Errno(127) // ERROR_PROC_NOT_FOUND
+	}
 	r1, _, e1 := syscall.SyscallN(procGetVolumeInformationByHandleW.Addr(), uintptr(file), uintptr(unsafe.Pointer(volumeNameBuffer)), uintptr(volumeNameSize), uintptr(unsafe.Pointer(volumeNameSerialNumber)), uintptr(unsafe.Pointer(maximumComponentLength)), uintptr(unsafe.Pointer(fileSystemFlags)), uintptr(unsafe.Pointer(fileSystemNameBuffer)), uintptr(fileSystemNameSize))
 	if r1 == 0 {
 		err = errnoErr(e1)
@@ -511,6 +525,24 @@ func RtlVirtualUnwind(handlerType uint32, baseAddress uintptr, pc uintptr, entry
 }
 
 func SetFileInformationByHandle(handle syscall.Handle, fileInformationClass uint32, buf unsafe.Pointer, bufsize uint32) (err error) {
+	// Vista+ API. Fall back to NtSetInformationFile (ntdll, NT 3.5+) for the
+	// info classes the standard library actually uses. Layout of
+	// FILE_BASIC_INFO / FILE_DISPOSITION_INFO matches FILE_BASIC_INFORMATION
+	// / FILE_DISPOSITION_INFORMATION so we can forward the buffer unchanged.
+	if err2 := procSetFileInformationByHandle.Find(); err2 != nil {
+		var ntClass uint32
+		switch fileInformationClass {
+		case FileBasicInfo: // 0 -> FileBasicInformation
+			ntClass = 4
+		case FileDispositionInfo: // 4 -> FileDispositionInformation
+			ntClass = 13
+		default:
+			// Unknown class; fail gracefully so callers can attempt other
+			// recovery instead of crashing with mustFind.
+			return syscall.EINVAL
+		}
+		return NtSetInformationFile(handle, &IO_STATUS_BLOCK{}, buf, bufsize, ntClass)
+	}
 	r1, _, e1 := syscall.SyscallN(procSetFileInformationByHandle.Addr(), uintptr(handle), uintptr(fileInformationClass), uintptr(buf), uintptr(bufsize))
 	if r1 == 0 {
 		err = errnoErr(e1)

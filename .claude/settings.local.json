@@ -1,0 +1,29 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(find:*)",
+      "Bash(ls:*)",
+      "Bash(grep:*)",
+      "Bash(./make.bash:*)",
+      "Bash(/home/ubuntu/src/go/bin/go env:*)",
+      "Bash(/home/ubuntu/src/go/bin/go test:*)",
+      "Bash(/home/ubuntu/src/go/bin/go build:*)",
+      "Bash(GOTESTDRIVEPROG=/tmp/testdrive-test/testdriveprog /home/ubuntu/src/go/bin/go test:*)",
+      "Bash(/home/ubuntu/src/go/bin/go install:*)",
+      "Bash(git log:*)",
+      "Bash(/home/ubuntu/src/go/bin/go version:*)",
+      "Bash(GOROOT=/home/ubuntu/src/go /home/ubuntu/src/go/bin/go build:*)",
+      "Bash(GOROOT=/home/ubuntu/src/go GOTESTDRIVEPROG=\"/home/ubuntu/src/testdriver/testdriver --percent-packages=50 --percent-tests=50\" /tmp/go-testdrive test:*)",
+      "Bash(gh issue view:*)",
+      "Bash(git -C /home/ubuntu/src/go log --all --oneline --grep=\"61233\\\\|73106\")",
+      "Bash(git -C /home/ubuntu/src/go log --all --oneline --grep=\"barrier\")",
+      "Bash(git -C /home/ubuntu/src/go show --stat bca3e98b8a)",
+      "Bash(git -C /home/ubuntu/src/go log:*)",
+      "Bash(git -C /home/ubuntu/src/go show:*)",
+      "Bash(PATH=\"/home/ubuntu/src/go/bin:$PATH\" go test:*)",
+      "Bash(PATH=/home/ubuntu/src/go/bin:$PATH go test:*)",
+      "Bash(ssh:*)",
+      "Bash(git checkout:*)"
+    ]
+  }
+}

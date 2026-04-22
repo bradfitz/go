@@ -57,24 +57,19 @@ func (fd *netFD) init() error {
 	}
 	switch fd.net {
 	case "udp", "udp4", "udp6":
-		// Disable reporting of PORT_UNREACHABLE errors.
-		// See https://go.dev/issue/5834.
+		// Disable reporting of PORT_UNREACHABLE / NET_UNREACHABLE errors.
+		// These two WSAIoctl calls are pure optimizations and older
+		// NT-compatible systems (ReactOS, XP for SIO_UDP_NETRESET) may
+		// reject them with WSAEINVAL. Treat both as best-effort.
+		// See https://go.dev/issue/5834 and https://go.dev/issue/68614.
 		ret := uint32(0)
 		flag := uint32(0)
 		size := uint32(unsafe.Sizeof(flag))
-		err := syscall.WSAIoctl(fd.pfd.Sysfd, syscall.SIO_UDP_CONNRESET, (*byte)(unsafe.Pointer(&flag)), size, nil, 0, &ret, nil, 0)
-		if err != nil {
-			return wrapSyscallError("wsaioctl", err)
-		}
-		// Disable reporting of NET_UNREACHABLE errors.
-		// See https://go.dev/issue/68614.
+		_ = syscall.WSAIoctl(fd.pfd.Sysfd, syscall.SIO_UDP_CONNRESET, (*byte)(unsafe.Pointer(&flag)), size, nil, 0, &ret, nil, 0)
 		ret = 0
 		flag = 0
 		size = uint32(unsafe.Sizeof(flag))
-		err = syscall.WSAIoctl(fd.pfd.Sysfd, windows.SIO_UDP_NETRESET, (*byte)(unsafe.Pointer(&flag)), size, nil, 0, &ret, nil, 0)
-		if err != nil {
-			return wrapSyscallError("wsaioctl", err)
-		}
+		_ = syscall.WSAIoctl(fd.pfd.Sysfd, windows.SIO_UDP_NETRESET, (*byte)(unsafe.Pointer(&flag)), size, nil, 0, &ret, nil, 0)
 	}
 	return nil
 }
@@ -170,8 +165,26 @@ func (fd *netFD) connect(ctx context.Context, la, ra syscall.Sockaddr) (syscall.
 		case <-ctx.Done():
 			return nil, mapErr(ctx.Err())
 		default:
+			// ReactOS 0.4.15's afd.sys returns WSAEINVAL from ConnectEx
+			// even with a correctly-bound socket. Fall back to the
+			// synchronous connect() which works there. This is safe on
+			// real Windows too; we just lose ConnectEx's async/overlapped
+			// support for this one connect call.
+			//
+			// Accept any syscall.Errno so we don't depend on the exact
+			// code ReactOS uses; on real Windows ConnectEx mostly returns
+			// ERROR_IO_PENDING / WSAEWOULDBLOCK on success so the fallback
+			// path isn't normally reached.
 			if _, ok := err.(syscall.Errno); ok {
-				err = os.NewSyscallError("connectex", err)
+				cerr := connectFunc(fd.pfd.Sysfd, ra)
+				if cerr == nil {
+					// Synchronous connect does NOT need
+					// SO_UPDATE_CONNECT_CONTEXT (that's only for ConnectEx).
+					return nil, nil
+				}
+				// Prefer reporting the synchronous connect error since
+				// that's what actually got tried.
+				return nil, os.NewSyscallError("connect", cerr)
 			}
 			return nil, err
 		}
@@ -197,16 +210,46 @@ func (fd *netFD) writeBuffers(buf *Buffers) (int64, error) {
 	return n, wrapSyscallError("wsasend", err)
 }
 
+// procWs2Accept is the synchronous ws2_32!accept, used as a fallback on
+// ReactOS where AcceptEx returns WSAEINVAL on loopback (and elsewhere).
+var procWs2Accept = syscall.NewLazyDLL("ws2_32.dll").NewProc("accept")
+
 func (fd *netFD) accept() (*netFD, error) {
 	s, rawsa, rsan, errcall, err := fd.pfd.Accept(func() (syscall.Handle, error) {
 		return sysSocket(fd.family, fd.sotype, 0)
 	})
 
+	var lsa, rsa syscall.Sockaddr
+	fallback := false
 	if err != nil {
-		if errcall != "" {
-			err = wrapSyscallError(errcall, err)
+		// ReactOS-style EINVAL: AcceptEx returns "invalid argument" even on
+		// a correctly-set-up listener. Fall back to synchronous ws2_32.accept
+		// and fill the local/peer addresses via getsockname/getpeername.
+		// ReactOS workaround: always try sync accept fallback on any
+		// AcceptEx failure. The errno ReactOS returns is a
+		// nonstandard NTSTATUS-flavored value (0x20000027) that doesn't
+		// match any syscall constant. Sync accept() is cheap enough
+		// that unconditional fallback is acceptable.
+		if _, ok := err.(syscall.Errno); ok {
+			var rawRemote syscall.RawSockaddrAny
+			rlen := int32(unsafe.Sizeof(rawRemote))
+			r1, _, e1 := syscall.SyscallN(procWs2Accept.Addr(),
+				uintptr(fd.pfd.Sysfd),
+				uintptr(unsafe.Pointer(&rawRemote)),
+				uintptr(unsafe.Pointer(&rlen)))
+			if r1 == ^uintptr(0) { // INVALID_SOCKET
+				return nil, wrapSyscallError("accept", e1)
+			}
+			s = syscall.Handle(r1)
+			rsa, _ = rawRemote.Sockaddr()
+			lsa, _ = syscall.Getsockname(s)
+			fallback = true
+		} else {
+			if errcall != "" {
+				err = wrapSyscallError(errcall, err)
+			}
+			return nil, err
 		}
-		return nil, err
 	}
 
 	// Associate our new socket with IOCP.
@@ -216,13 +259,15 @@ func (fd *netFD) accept() (*netFD, error) {
 		return nil, err
 	}
 
-	// Get local and peer addr out of AcceptEx buffer.
-	var lrsa, rrsa *syscall.RawSockaddrAny
-	var llen, rlen int32
-	syscall.GetAcceptExSockaddrs((*byte)(unsafe.Pointer(&rawsa[0])),
-		0, rsan, rsan, &lrsa, &llen, &rrsa, &rlen)
-	lsa, _ := lrsa.Sockaddr()
-	rsa, _ := rrsa.Sockaddr()
+	if !fallback {
+		// Get local and peer addr out of AcceptEx buffer.
+		var lrsa, rrsa *syscall.RawSockaddrAny
+		var llen, rlen int32
+		syscall.GetAcceptExSockaddrs((*byte)(unsafe.Pointer(&rawsa[0])),
+			0, rsan, rsan, &lrsa, &llen, &rrsa, &rlen)
+		lsa, _ = lrsa.Sockaddr()
+		rsa, _ = rrsa.Sockaddr()
+	}
 
 	netfd.setAddr(netfd.addrFunc()(lsa), netfd.addrFunc()(rsa))
 	return netfd, nil

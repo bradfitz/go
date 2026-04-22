@@ -471,6 +471,20 @@ func CancelIo(s Handle) (err error) {
 }
 
 func CancelIoEx(s Handle, o *Overlapped) (err error) {
+	// CancelIoEx is Vista+. On XP / ReactOS it is not exported from
+	// kernel32.dll. Fall back to CancelIo (NT 3.51+) which cancels ALL
+	// pending I/O on the handle from the calling thread. This doesn't
+	// help cross-thread cancellation (tests that use deadlines on one
+	// goroutine's socket while another goroutine is blocked in recv may
+	// hang at cleanup), but it's correct enough for common same-thread
+	// close paths.
+	if err2 := procCancelIoEx.Find(); err2 != nil {
+		r1, _, e1 := SyscallN(procCancelIo.Addr(), uintptr(s))
+		if r1 == 0 {
+			err = errnoErr(e1)
+		}
+		return
+	}
 	r1, _, e1 := SyscallN(procCancelIoEx.Addr(), uintptr(s), uintptr(unsafe.Pointer(o)))
 	if r1 == 0 {
 		err = errnoErr(e1)

@@ -238,9 +238,18 @@ func (fd *FD) waitIO(o *operation) error {
 		// IO interrupted by "close" or "timeout", cancel our request.
 		// ERROR_NOT_FOUND can be returned when the request succeded
 		// between the time wait returned and CancelIoEx was executed.
-		if err := syscall.CancelIoEx(fd.Sysfd, &o.o); err != nil && err != syscall.ERROR_NOT_FOUND {
+		if cerr := syscall.CancelIoEx(fd.Sysfd, &o.o); cerr != nil && cerr != syscall.ERROR_NOT_FOUND {
 			// TODO(brainman): maybe do something else, but panic.
-			panic(err)
+			panic(cerr)
+		}
+		// ReactOS workaround: without a working cross-thread CancelIoEx,
+		// close-path cancellations would hang in waitCanceled because
+		// the overlapped I/O never completes. Force-close the socket in
+		// the close path; the destroy() path will no-op on the now-dead
+		// handle. Safe only for ErrNet/FileClosing; deadline paths need
+		// the handle to remain usable.
+		if (err == ErrNetClosing || err == ErrFileClosing) && !cancelIoExAvailable() {
+			closesocketForceAbort(fd.Sysfd)
 		}
 		fd.pd.waitCanceled(int(o.mode))
 	default:

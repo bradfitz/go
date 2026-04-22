@@ -194,6 +194,15 @@ func netpoll(delay int64) (gList, int32) {
 	if delay != 0 {
 		mp.blocked = true
 	}
+	if _GetQueuedCompletionStatusEx == nil {
+		// Not available on ReactOS / Win7-. For tsnet & real network work
+		// we'll need to implement a fallback using the singular
+		// GetQueuedCompletionStatus; for simple non-networking programs
+		// the scheduler never reaches this path.
+		mp.blocked = false
+		println("runtime: netpoll unavailable (GetQueuedCompletionStatusEx not exported)")
+		throw("runtime: netpoll unavailable")
+	}
 	if stdcall(_GetQueuedCompletionStatusEx, iocphandle, uintptr(unsafe.Pointer(&entries[0])), uintptr(n), uintptr(unsafe.Pointer(&n)), uintptr(wait), 0) == 0 {
 		mp.blocked = false
 		errno := getlasterror()

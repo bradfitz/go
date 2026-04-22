@@ -11,20 +11,32 @@ import (
 )
 
 func preventErrorDialogs() {
-	errormode := stdcall(_GetErrorMode)
+	// GetErrorMode is Vista+; assume default 0 on older systems (ReactOS/XP).
+	var errormode uintptr
+	if _GetErrorMode != nil {
+		errormode = stdcall(_GetErrorMode)
+	}
 	stdcall(_SetErrorMode, errormode|windows.SEM_FAILCRITICALERRORS|windows.SEM_NOGPFAULTERRORBOX|windows.SEM_NOOPENFILEERRORBOX)
 
 	// Disable WER fault reporting UI.
 	// Do this even if WER is disabled as a whole,
 	// as WER might be enabled later with setTraceback("wer")
 	// and we still want the fault reporting UI to be disabled if this happens.
-	var werflags uintptr
-	stdcall(_WerGetFlags, windows.CurrentProcess, uintptr(unsafe.Pointer(&werflags)))
-	stdcall(_WerSetFlags, werflags|windows.WER_FAULT_REPORTING_NO_UI)
+	//
+	// WerGetFlags / WerSetFlags are Vista+; skip on older systems (ReactOS).
+	// SEM_NOGPFAULTERRORBOX above already suppresses the classic fault dialog.
+	if _WerGetFlags != nil && _WerSetFlags != nil {
+		var werflags uintptr
+		stdcall(_WerGetFlags, windows.CurrentProcess, uintptr(unsafe.Pointer(&werflags)))
+		stdcall(_WerSetFlags, werflags|windows.WER_FAULT_REPORTING_NO_UI)
+	}
 }
 
 // enableWER re-enables Windows error reporting without fault reporting UI.
 func enableWER() {
+	if _GetErrorMode == nil {
+		return // no way to read current mode on this OS; nothing to re-enable.
+	}
 	// re-enable Windows Error Reporting
 	errormode := stdcall(_GetErrorMode)
 	if errormode&windows.SEM_NOGPFAULTERRORBOX != 0 {
@@ -458,7 +470,13 @@ func dieFromException(info *windows.ExceptionRecord, r *windows.Context) {
 			}
 		}
 	}
-	stdcall(_RaiseFailFastException, uintptr(unsafe.Pointer(info)), uintptr(unsafe.Pointer(r)), windows.FAIL_FAST_GENERATE_EXCEPTION_ADDRESS)
+	if _RaiseFailFastException != nil {
+		stdcall(_RaiseFailFastException, uintptr(unsafe.Pointer(info)), uintptr(unsafe.Pointer(r)), windows.FAIL_FAST_GENERATE_EXCEPTION_ADDRESS)
+	} else {
+		// Vista+ / not available on ReactOS. Just exit; the runtime has already
+		// printed any panic/crash info it wanted to.
+		stdcall(_ExitProcess, uintptr(info.ExceptionCode))
+	}
 }
 
 // gsignalStack is unused on Windows.

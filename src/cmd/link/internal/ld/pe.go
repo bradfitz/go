@@ -282,8 +282,11 @@ type IMAGE_LOAD_CONFIG_DIRECTORY64 struct {
 }
 
 const (
-	PeMinimumTargetMajorVersion = 10
-	PeMinimumTargetMinorVersion = 0
+	// Lowered from 10.0 to 5.2 so binaries load on Windows XP / Server 2003 /
+	// ReactOS. The runtime has been patched to not statically import any APIs
+	// newer than NT 5.2.
+	PeMinimumTargetMajorVersion = 5
+	PeMinimumTargetMinorVersion = 2
 )
 
 // DOS stub that prints out

@@ -24,17 +24,18 @@ const (
 //go:cgo_import_dynamic runtime._CreateIoCompletionPort CreateIoCompletionPort%4 "kernel32.dll"
 //go:cgo_import_dynamic runtime._CreateThread CreateThread%6 "kernel32.dll"
 //go:cgo_import_dynamic runtime._CreateWaitableTimerA CreateWaitableTimerA%3 "kernel32.dll"
-//go:cgo_import_dynamic runtime._CreateWaitableTimerExW CreateWaitableTimerExW%4 "kernel32.dll"
+// _CreateWaitableTimerExW is Vista+; loaded optionally below so we can run on
+// NT 5.2-ish targets (ReactOS). See loadOptionalSyscalls.
 //go:cgo_import_dynamic runtime._DuplicateHandle DuplicateHandle%7 "kernel32.dll"
 //go:cgo_import_dynamic runtime._ExitProcess ExitProcess%1 "kernel32.dll"
 //go:cgo_import_dynamic runtime._FreeEnvironmentStringsW FreeEnvironmentStringsW%1 "kernel32.dll"
 //go:cgo_import_dynamic runtime._GetConsoleMode GetConsoleMode%2 "kernel32.dll"
 //go:cgo_import_dynamic runtime._GetCurrentThreadId GetCurrentThreadId%0 "kernel32.dll"
 //go:cgo_import_dynamic runtime._GetEnvironmentStringsW GetEnvironmentStringsW%0 "kernel32.dll"
-//go:cgo_import_dynamic runtime._GetErrorMode GetErrorMode%0 "kernel32.dll"
+// _GetErrorMode is Vista+; loaded optionally below for ReactOS/XP.
 //go:cgo_import_dynamic runtime._GetProcAddress GetProcAddress%2 "kernel32.dll"
 //go:cgo_import_dynamic runtime._GetProcessAffinityMask GetProcessAffinityMask%3 "kernel32.dll"
-//go:cgo_import_dynamic runtime._GetQueuedCompletionStatusEx GetQueuedCompletionStatusEx%6 "kernel32.dll"
+// _GetQueuedCompletionStatusEx is Vista+; loaded optionally below.
 //go:cgo_import_dynamic runtime._GetStdHandle GetStdHandle%1 "kernel32.dll"
 //go:cgo_import_dynamic runtime._GetSystemDirectoryA GetSystemDirectoryA%2 "kernel32.dll"
 //go:cgo_import_dynamic runtime._GetSystemInfo GetSystemInfo%1 "kernel32.dll"
@@ -45,7 +46,7 @@ const (
 //go:cgo_import_dynamic runtime._PostQueuedCompletionStatus PostQueuedCompletionStatus%4 "kernel32.dll"
 //go:cgo_import_dynamic runtime._QueryPerformanceCounter QueryPerformanceCounter%1 "kernel32.dll"
 //go:cgo_import_dynamic runtime._QueryPerformanceFrequency QueryPerformanceFrequency%1 "kernel32.dll"
-//go:cgo_import_dynamic runtime._RaiseFailFastException RaiseFailFastException%3 "kernel32.dll"
+// _RaiseFailFastException is Vista+ / not on ReactOS; loaded optionally.
 //go:cgo_import_dynamic runtime._ResumeThread ResumeThread%1 "kernel32.dll"
 //go:cgo_import_dynamic runtime._RtlLookupFunctionEntry RtlLookupFunctionEntry%3 "kernel32.dll"
 //go:cgo_import_dynamic runtime._RtlVirtualUnwind  RtlVirtualUnwind%8 "kernel32.dll"
@@ -64,8 +65,7 @@ const (
 //go:cgo_import_dynamic runtime._VirtualQuery VirtualQuery%3 "kernel32.dll"
 //go:cgo_import_dynamic runtime._WaitForSingleObject WaitForSingleObject%2 "kernel32.dll"
 //go:cgo_import_dynamic runtime._WaitForMultipleObjects WaitForMultipleObjects%4 "kernel32.dll"
-//go:cgo_import_dynamic runtime._WerGetFlags WerGetFlags%2 "kernel32.dll"
-//go:cgo_import_dynamic runtime._WerSetFlags WerSetFlags%1 "kernel32.dll"
+// _WerGetFlags/_WerSetFlags are Vista+ / not on ReactOS; loaded optionally.
 //go:cgo_import_dynamic runtime._WriteConsoleW WriteConsoleW%5 "kernel32.dll"
 //go:cgo_import_dynamic runtime._WriteFile WriteFile%5 "kernel32.dll"
 
@@ -82,17 +82,14 @@ var (
 	_CreateIoCompletionPort,
 	_CreateThread,
 	_CreateWaitableTimerA,
-	_CreateWaitableTimerExW,
 	_DuplicateHandle,
 	_ExitProcess,
 	_FreeEnvironmentStringsW,
 	_GetConsoleMode,
 	_GetCurrentThreadId,
 	_GetEnvironmentStringsW,
-	_GetErrorMode,
 	_GetProcAddress,
 	_GetProcessAffinityMask,
-	_GetQueuedCompletionStatusEx,
 	_GetStdHandle,
 	_GetSystemDirectoryA,
 	_GetSystemInfo,
@@ -103,7 +100,6 @@ var (
 	_PostQueuedCompletionStatus,
 	_QueryPerformanceCounter,
 	_QueryPerformanceFrequency,
-	_RaiseFailFastException,
 	_ResumeThread,
 	_RtlLookupFunctionEntry,
 	_RtlVirtualUnwind,
@@ -122,14 +118,24 @@ var (
 	_VirtualQuery,
 	_WaitForSingleObject,
 	_WaitForMultipleObjects,
-	_WerGetFlags,
-	_WerSetFlags,
 	_WriteConsoleW,
 	_WriteFile,
 	_ stdFunction
 
-	// Use ProcessPrng to generate cryptographically random data.
-	_ProcessPrng stdFunction
+	// Optional kernel32.dll exports (Vista+ or later) that are not
+	// available on older NT-compatible systems such as ReactOS.
+	// Resolved in loadOptionalSyscalls; call sites must nil-check.
+	_CreateWaitableTimerExW      stdFunction
+	_GetErrorMode                stdFunction
+	_GetQueuedCompletionStatusEx stdFunction
+	_RaiseFailFastException      stdFunction
+	_WerGetFlags                 stdFunction
+	_WerSetFlags                 stdFunction
+
+	// ProcessPrng to generate cryptographically random data (Win10+).
+	// _RtlGenRandom (advapi32.SystemFunction036) is the XP+ fallback.
+	_ProcessPrng   stdFunction
+	_RtlGenRandom  stdFunction
 
 	// Load ntdll.dll manually during startup, otherwise Mingw
 	// links wrong printf function to cgo executable (see issue
@@ -147,7 +153,9 @@ var (
 )
 
 var (
+	advapi32dll         = [...]uint16{'a', 'd', 'v', 'a', 'p', 'i', '3', '2', '.', 'd', 'l', 'l', 0}
 	bcryptprimitivesdll = [...]uint16{'b', 'c', 'r', 'y', 'p', 't', 'p', 'r', 'i', 'm', 'i', 't', 'i', 'v', 'e', 's', '.', 'd', 'l', 'l', 0}
+	kernel32dll         = [...]uint16{'k', 'e', 'r', 'n', 'e', 'l', '3', '2', '.', 'd', 'l', 'l', 0}
 	ntdlldll            = [...]uint16{'n', 't', 'd', 'l', 'l', '.', 'd', 'l', 'l', 0}
 	powrprofdll         = [...]uint16{'p', 'o', 'w', 'r', 'p', 'r', 'o', 'f', '.', 'd', 'l', 'l', 0}
 	winmmdll            = [...]uint16{'w', 'i', 'n', 'm', 'm', '.', 'd', 'l', 'l', 0}
@@ -270,11 +278,22 @@ func cpu_isProcessorFeaturePresent(processorFeature uint32) bool {
 }
 
 func loadOptionalSyscalls() {
-	bcryptPrimitives := windowsLoadSystemLib(bcryptprimitivesdll[:])
-	if bcryptPrimitives == 0 {
-		throw("bcryptprimitives.dll not found")
+	// ProcessPrng (bcryptprimitives.dll) is Win10+. Fall back to advapi32's
+	// RtlGenRandom (exported as SystemFunction036, XP+) so we can run on
+	// ReactOS / older Windows. readRandom picks whichever is non-nil.
+	if bcryptPrimitives := windowsLoadSystemLib(bcryptprimitivesdll[:]); bcryptPrimitives != 0 {
+		_ProcessPrng = windowsFindfunc(bcryptPrimitives, []byte("ProcessPrng\000"))
 	}
-	_ProcessPrng = windowsFindfunc(bcryptPrimitives, []byte("ProcessPrng\000"))
+	if _ProcessPrng == nil {
+		advapi32 := windowsLoadSystemLib(advapi32dll[:])
+		if advapi32 == 0 {
+			throw("neither bcryptprimitives.dll nor advapi32.dll found")
+		}
+		_RtlGenRandom = windowsFindfunc(advapi32, []byte("SystemFunction036\000"))
+		if _RtlGenRandom == nil {
+			throw("advapi32!SystemFunction036 (RtlGenRandom) not found")
+		}
+	}
 
 	n32 := windowsLoadSystemLib(ntdlldll[:])
 	if n32 == 0 {
@@ -294,6 +313,20 @@ func loadOptionalSyscalls() {
 	}
 	_RtlGetCurrentPeb = windowsFindfunc(n32, []byte("RtlGetCurrentPeb\000"))
 	_RtlGetVersion = windowsFindfunc(n32, []byte("RtlGetVersion\000"))
+
+	// Optional kernel32.dll exports. We dynamically resolve these so the
+	// binary loads on older NT-compatible systems (Win7-, ReactOS) where
+	// they aren't exported at all. Callers must nil-check.
+	k32 := windowsLoadSystemLib(kernel32dll[:])
+	if k32 == 0 {
+		throw("kernel32.dll not found")
+	}
+	_CreateWaitableTimerExW = windowsFindfunc(k32, []byte("CreateWaitableTimerExW\000"))
+	_GetErrorMode = windowsFindfunc(k32, []byte("GetErrorMode\000"))
+	_GetQueuedCompletionStatusEx = windowsFindfunc(k32, []byte("GetQueuedCompletionStatusEx\000"))
+	_RaiseFailFastException = windowsFindfunc(k32, []byte("RaiseFailFastException\000"))
+	_WerGetFlags = windowsFindfunc(k32, []byte("WerGetFlags\000"))
+	_WerSetFlags = windowsFindfunc(k32, []byte("WerSetFlags\000"))
 }
 
 func monitorSuspendResume() {
@@ -410,6 +443,9 @@ var haveHighResSleep = false
 func createHighResTimer() uintptr {
 	// As per @jstarks, see
 	// https://github.com/golang/go/issues/8687#issuecomment-656259353
+	if _CreateWaitableTimerExW == nil {
+		return 0 // caller (initHighResTimer) falls back to winmm timeBeginPeriod.
+	}
 	return stdcall(_CreateWaitableTimerExW, 0, 0,
 		windows.CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
 		windows.SYNCHRONIZE|windows.TIMER_QUERY_STATE|windows.TIMER_MODIFY_STATE)
@@ -495,7 +531,13 @@ func osinit() {
 //go:nosplit
 func readRandom(r []byte) int {
 	n := 0
-	if stdcall(_ProcessPrng, uintptr(unsafe.Pointer(&r[0])), uintptr(len(r)))&0xff != 0 {
+	// ProcessPrng returns BOOL. RtlGenRandom (SystemFunction036) also returns BOOL.
+	// Either works - take whichever is available.
+	fn := _ProcessPrng
+	if fn == nil {
+		fn = _RtlGenRandom
+	}
+	if stdcall(fn, uintptr(unsafe.Pointer(&r[0])), uintptr(len(r)))&0xff != 0 {
 		n = len(r)
 	}
 	return n

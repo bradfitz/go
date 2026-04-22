@@ -272,12 +272,26 @@ func SetTokenInformation(tokenHandle syscall.Token, tokenInformationClass uint32
 	return
 }
 
+// procRtlGenRandom holds the advapi32!SystemFunction036 (RtlGenRandom)
+// address, used as an XP+ fallback when bcryptprimitives.dll/ProcessPrng is
+// absent (e.g. ReactOS, pre-Win10). It's declared as a package var rather
+// than in the init block so we can call Find() (non-panicking) on first use.
+var procRtlGenRandom = modadvapi32.NewProc("SystemFunction036")
+
 func ProcessPrng(buf []byte) (err error) {
 	var _p0 *byte
 	if len(buf) > 0 {
 		_p0 = &buf[0]
 	}
-	r1, _, e1 := syscall.SyscallN(procProcessPrng.Addr(), uintptr(unsafe.Pointer(_p0)), uintptr(len(buf)))
+	// Try ProcessPrng (Win10+) first; fall back to RtlGenRandom (XP+).
+	if err2 := procProcessPrng.Find(); err2 == nil {
+		r1, _, e1 := syscall.SyscallN(procProcessPrng.Addr(), uintptr(unsafe.Pointer(_p0)), uintptr(len(buf)))
+		if r1 == 0 {
+			err = errnoErr(e1)
+		}
+		return
+	}
+	r1, _, e1 := syscall.SyscallN(procRtlGenRandom.Addr(), uintptr(unsafe.Pointer(_p0)), uintptr(len(buf)))
 	if r1 == 0 {
 		err = errnoErr(e1)
 	}

@@ -35,6 +35,7 @@ const (
 // _GetErrorMode is Vista+; loaded optionally below for ReactOS/XP.
 //go:cgo_import_dynamic runtime._GetProcAddress GetProcAddress%2 "kernel32.dll"
 //go:cgo_import_dynamic runtime._GetProcessAffinityMask GetProcessAffinityMask%3 "kernel32.dll"
+//go:cgo_import_dynamic runtime._GetQueuedCompletionStatus GetQueuedCompletionStatus%5 "kernel32.dll"
 // _GetQueuedCompletionStatusEx is Vista+; loaded optionally below.
 //go:cgo_import_dynamic runtime._GetStdHandle GetStdHandle%1 "kernel32.dll"
 //go:cgo_import_dynamic runtime._GetSystemDirectoryA GetSystemDirectoryA%2 "kernel32.dll"
@@ -90,6 +91,7 @@ var (
 	_GetEnvironmentStringsW,
 	_GetProcAddress,
 	_GetProcessAffinityMask,
+	_GetQueuedCompletionStatus,
 	_GetStdHandle,
 	_GetSystemDirectoryA,
 	_GetSystemInfo,

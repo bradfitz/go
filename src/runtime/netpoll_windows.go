@@ -195,15 +195,37 @@ func netpoll(delay int64) (gList, int32) {
 		mp.blocked = true
 	}
 	if _GetQueuedCompletionStatusEx == nil {
-		// Not available on ReactOS / Win7-. For tsnet & real network work
-		// we'll need to implement a fallback using the singular
-		// GetQueuedCompletionStatus; for simple non-networking programs
-		// the scheduler never reaches this path.
+		// ReactOS / pre-Vista: no batched GetQueuedCompletionStatusEx.
+		// Dequeue one packet with singular GetQueuedCompletionStatus (XP+).
+		var (
+			qty uint32
+			key uintptr
+			ov  *windows.Overlapped
+		)
+		ret := stdcall(_GetQueuedCompletionStatus, iocphandle,
+			uintptr(unsafe.Pointer(&qty)),
+			uintptr(unsafe.Pointer(&key)),
+			uintptr(unsafe.Pointer(&ov)),
+			uintptr(wait))
 		mp.blocked = false
-		println("runtime: netpoll unavailable (GetQueuedCompletionStatusEx not exported)")
-		throw("runtime: netpoll unavailable")
-	}
-	if stdcall(_GetQueuedCompletionStatusEx, iocphandle, uintptr(unsafe.Pointer(&entries[0])), uintptr(n), uintptr(unsafe.Pointer(&n)), uintptr(wait), 0) == 0 {
+		if ret == 0 {
+			errno := getlasterror()
+			if errno == windows.WAIT_TIMEOUT {
+				return gList{}, 0
+			}
+			if ov == nil {
+				// Timeout or real failure with no packet dequeued.
+				println("runtime: GetQueuedCompletionStatus failed (errno=", errno, ")")
+				throw("runtime: netpoll failed")
+			}
+			// Otherwise a packet WAS dequeued but reports I/O failure;
+			// process it like a normal entry.
+		}
+		entries[0].key = key
+		entries[0].ov = ov
+		entries[0].qty = qty
+		n = 1
+	} else if stdcall(_GetQueuedCompletionStatusEx, iocphandle, uintptr(unsafe.Pointer(&entries[0])), uintptr(n), uintptr(unsafe.Pointer(&n)), uintptr(wait), 0) == 0 {
 		mp.blocked = false
 		errno := getlasterror()
 		if errno == windows.WAIT_TIMEOUT {
@@ -211,8 +233,9 @@ func netpoll(delay int64) (gList, int32) {
 		}
 		println("runtime: GetQueuedCompletionStatusEx failed (errno=", errno, ")")
 		throw("runtime: netpoll failed")
+	} else {
+		mp.blocked = false
 	}
-	mp.blocked = false
 	delta := int32(0)
 	for i := 0; i < n; i++ {
 		e := &entries[i]

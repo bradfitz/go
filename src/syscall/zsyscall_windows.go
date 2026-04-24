@@ -1096,7 +1096,41 @@ func SetFileCompletionNotificationModes(handle Handle, flags uint8) (err error) 
 	return
 }
 
+// procNtSetInformationFile is a fallback when kernel32!SetFileInformationByHandle
+// isn't exported (ReactOS 0.4.15, XP). NtSetInformationFile in ntdll is NT 3+.
+var (
+	ntdllForNtSIFile            = NewLazyDLL("ntdll.dll")
+	procNtSetInformationFile    = ntdllForNtSIFile.NewProc("NtSetInformationFile")
+)
+
+// Map Win32 FILE_INFO_BY_HANDLE_CLASS values to NT FILE_INFORMATION_CLASS.
+// Only the classes Go's stdlib actually passes are listed.
+var fileInfoClassNtMap = map[uint32]uint32{
+	0: 4,  // FileBasicInfo     -> FileBasicInformation
+	4: 13, // FileDispositionInfo -> FileDispositionInformation
+	6: 20, // FileEndOfFileInfo -> FileEndOfFileInformation
+}
+
 func setFileInformationByHandle(handle Handle, fileInformationClass uint32, buf unsafe.Pointer, bufsize uint32) (err error) {
+	if fErr := procSetFileInformationByHandle.Find(); fErr != nil {
+		ntClass, ok := fileInfoClassNtMap[fileInformationClass]
+		if !ok {
+			return EINVAL
+		}
+		var iosb [2]uintptr // IO_STATUS_BLOCK is 2 pointers wide on 32-bit
+		r1, _, _ := SyscallN(procNtSetInformationFile.Addr(),
+			uintptr(handle),
+			uintptr(unsafe.Pointer(&iosb)),
+			uintptr(buf),
+			uintptr(bufsize),
+			uintptr(ntClass))
+		if r1 != 0 { // NTSTATUS; non-zero = some kind of failure/info
+			// Translate anything non-success into a generic EINVAL; Ftruncate
+			// callers only care about nil/err.
+			return Errno(r1 & 0x3FFFFFFF)
+		}
+		return nil
+	}
 	r1, _, e1 := SyscallN(procSetFileInformationByHandle.Addr(), uintptr(handle), uintptr(fileInformationClass), uintptr(buf), uintptr(bufsize))
 	if r1 == 0 {
 		err = errnoErr(e1)

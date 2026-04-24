@@ -82,6 +82,13 @@ func regEnumValue(key syscall.Handle, index uint32, name *uint16, nameLen *uint3
 }
 
 func regLoadMUIString(key syscall.Handle, name *uint16, buf *uint16, buflen uint32, buflenCopied *uint32, flags uint32, dir *uint16) (regerrno error) {
+	// Vista+. ReactOS 0.4.15 / XP don't export it. Return a benign
+	// "not found" so callers (time/zoneinfo_windows.go's TZ resolver,
+	// plus internal/syscall/windows/registry's GetMUIStringValue) fall
+	// back to the plain-string path instead of mustFind-panicking.
+	if fErr := procRegLoadMUIStringW.Find(); fErr != nil {
+		return syscall.ERROR_FILE_NOT_FOUND
+	}
 	r0, _, _ := syscall.SyscallN(procRegLoadMUIStringW.Addr(), uintptr(key), uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(buf)), uintptr(buflen), uintptr(unsafe.Pointer(buflenCopied)), uintptr(flags), uintptr(unsafe.Pointer(dir)))
 	if r0 != 0 {
 		regerrno = syscall.Errno(r0)

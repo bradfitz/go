@@ -16,8 +16,9 @@ import (
 // It saves the address ranges of the mappings in b.mem for use
 // when emitting locations.
 func (b *profileBuilder) readMapping() {
-	// /proc/self/maps is not relevant to WebAssembly's logical PCs.
-	if runtime.GOOS != "js" && runtime.GOOS != "wasip1" {
+	// /proc/self/maps is not relevant to WebAssembly's logical PCs, and Hurd's
+	// /proc/self/maps reports Mach memory object IDs rather than file paths.
+	if runtime.GOOS != "js" && runtime.GOOS != "wasip1" && runtime.GOOS != "hurd" {
 		data, _ := os.ReadFile("/proc/self/maps")
 		parseProcSelfMaps(data, b.addMapping)
 	}

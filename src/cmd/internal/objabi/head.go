@@ -40,6 +40,7 @@ const (
 	Hdarwin
 	Hdragonfly
 	Hfreebsd
+	Hhurd
 	Hjs
 	Hlinux
 	Hnetbsd
@@ -61,6 +62,8 @@ func (h *HeadType) Set(s string) error {
 		*h = Hdragonfly
 	case "freebsd":
 		*h = Hfreebsd
+	case "hurd":
+		*h = Hhurd
 	case "js":
 		*h = Hjs
 	case "linux", "android":
@@ -93,6 +96,8 @@ func (h HeadType) String() string {
 		return "dragonfly"
 	case Hfreebsd:
 		return "freebsd"
+	case Hhurd:
+		return "hurd"
 	case Hjs:
 		return "js"
 	case Hlinux:

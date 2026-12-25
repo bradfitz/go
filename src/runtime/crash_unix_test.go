@@ -373,6 +373,10 @@ func TestEntersyscallSTW(t *testing.T) {
 		iters := 5 * 100000
 		if testing.Short() {
 			iters = 100000
+			if runtime.GOOS == "hurd" {
+				// Hurd's userspace pflocal pipe round-trips are too slow for 100k iterations.
+				iters = 5000
+			}
 		}
 		for i := range iters {
 			if i%10000 == 0 {

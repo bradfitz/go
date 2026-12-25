@@ -358,7 +358,10 @@ func doSigPreempt(gp *g, ctxt *sigctxt) {
 	}
 }
 
-const preemptMSupported = true
+// Hurd's glibc sigreturn checks pending signals and re-posts them before
+// clearing SS_ONSTACK, which causes back-to-back SIGURG deliveries to land on
+// the goroutine stack instead of gsignal and deadlock in adjustSignalStack.
+const preemptMSupported = GOOS != "hurd"
 
 // preemptM sends a preemption request to the M running gp. This request may
 // be handled asynchronously and may be coalesced with other requests to

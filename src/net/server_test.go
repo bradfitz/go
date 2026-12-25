@@ -7,6 +7,7 @@ package net
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"testing"
 )
 
@@ -327,6 +328,9 @@ func TestUDPServer(t *testing.T) {
 }
 
 func TestUnixgramServer(t *testing.T) {
+	if runtime.GOOS == "hurd" {
+		t.Skip("hurd pflocal does not populate sender sun_path on recvfrom")
+	}
 	var unixgramServerTests = []struct {
 		saddr string // server endpoint
 		caddr string // client endpoint

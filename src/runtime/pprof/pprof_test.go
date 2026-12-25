@@ -429,6 +429,8 @@ func testCPUProfile(t *testing.T, matches profileMatchFunc, f func(dur time.Dura
 		}
 		vers := string(out)
 		t.Logf("uname -a: %v", vers)
+	case "hurd":
+		t.Skip("skipping on hurd")
 	case "plan9":
 		t.Skip("skipping on plan9")
 	case "wasip1":

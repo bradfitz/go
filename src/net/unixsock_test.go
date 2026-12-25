@@ -455,6 +455,9 @@ func TestUnixUnlink(t *testing.T) {
 	})
 
 	t.Run("FileListener/SetUnlinkOnClose(true)", func(t *testing.T) {
+		if runtime.GOOS == "hurd" {
+			t.Skip("hurd pflocal getsockname returns empty sun_path")
+		}
 		l := listen(t)
 		f, l1 := fileListener(t, l)
 		checkExists(t, "after FileListener")

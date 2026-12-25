@@ -105,6 +105,7 @@ func testGetwdDeep(t *testing.T, setPWD bool) {
 			case err == nil:
 			case errors.Is(err, syscall.ENAMETOOLONG):
 			case runtime.GOOS == "dragonfly" && errors.Is(err, syscall.EFAULT):
+			case runtime.GOOS == "hurd" && errors.Is(err, syscall.ENOENT):
 			default:
 				t.Fatalf("unexpected Stat error: %v", err)
 			}

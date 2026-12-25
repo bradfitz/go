@@ -108,8 +108,12 @@ func (m *mmapper) Munmap(data []byte) (err error) {
 type Errno uintptr
 
 func (e Errno) Error() string {
-	if 0 <= int(e) && int(e) < len(errors) {
-		s := errors[e]
+	idx := int(e)
+	if runtime.GOOS == "hurd" && idx >= 0x40000000 {
+		idx -= 0x40000000
+	}
+	if 0 <= idx && idx < len(errors) {
+		s := errors[idx]
 		if s != "" {
 			return s
 		}

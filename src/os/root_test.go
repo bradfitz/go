@@ -524,7 +524,7 @@ func TestRootChtimes(t *testing.T) {
 				mtime: time.Time{},
 			}} {
 				switch runtime.GOOS {
-				case "js", "plan9":
+				case "hurd", "js", "plan9":
 					times.atime = times.atime.Truncate(1 * time.Second)
 					times.mtime = times.mtime.Truncate(1 * time.Second)
 				case "illumos":
@@ -1124,6 +1124,12 @@ var rootConsistencyTestCases = []rootConsistencyTest{{
 		"target/file",
 	},
 	open: "target/",
+	check: func(t *testing.T) {
+		if runtime.GOOS == "hurd" && strings.HasPrefix(t.Name(), "TestRootConsistencyRename/") {
+			// Hurd's rename rejects a trailing slash on the source directory with ENOTDIR.
+			t.Skip("known inconsistency on hurd")
+		}
+	},
 }, {
 	name: "dot slash",
 	fs: []string{
@@ -1145,6 +1151,11 @@ var rootConsistencyTestCases = []rootConsistencyTest{{
 			// On AIX, opening a regular file with a trailing slash succeeds,
 			// whereas os.Root returns ENOTDIR.
 			t.Skip("known inconsistency on aix")
+		}
+		if runtime.GOOS == "hurd" && strings.HasPrefix(t.Name(), "TestRootConsistencyRemove/") {
+			// On Hurd, unlink accepts a trailing slash on a regular file,
+			// whereas os.Root returns ENOTDIR.
+			t.Skip("known inconsistency on hurd")
 		}
 	},
 }, {
@@ -1170,6 +1181,10 @@ var rootConsistencyTestCases = []rootConsistencyTest{{
 		if runtime.GOOS == "linux" && strings.HasPrefix(t.Name(), "TestRootConsistencyRename/") {
 			// Linux does not resolve "symlink" in rename("symlink/", "target").
 			t.Skip("known inconsistency on linux")
+		}
+		if runtime.GOOS == "hurd" && (strings.HasPrefix(t.Name(), "TestRootConsistencyRemove/") || strings.HasPrefix(t.Name(), "TestRootConsistencyRename/")) {
+			// Hurd handles trailing slashes on symlinks inconsistently between unlink/rename and *at calls.
+			t.Skip("known inconsistency on hurd")
 		}
 		if strings.HasPrefix(t.Name(), "TestRootConsistencyRemoveAll/") {
 			// Root.RemoveAll and os.RemoveAll are not always consistent here.
@@ -3319,8 +3334,8 @@ func TestRootMultiMkdir(t *testing.T) {
 			if test.root != nil && test.target.escapes() {
 				test.wantError(t, gotErr, errAny)
 			}
-			if runtime.GOOS == "openbsd" {
-				// Known inconsistency: OpenBSD doesn't resolve the final
+			if runtime.GOOS == "openbsd" || runtime.GOOS == "hurd" {
+				// Known inconsistency: OpenBSD and Hurd don't resolve the final
 				// symlink when creating a directory.
 				return "", errSkipRootConsistencyCheck
 			}
@@ -3382,6 +3397,9 @@ func testRootMultiMkdirAll(t *testing.T, test *rootMultiTest, targetPath string)
 		// dangling symlink, Root.MkdirAll will follow the symlink and create
 		// its target directory, while os.MkdirAll will fail with an error.
 		return "", errSkipRootConsistencyCheck
+	case runtime.GOOS == "hurd" && test.target.slashSuffix() && test.target.kind.isLink():
+		// Known inconsistency: Hurd doesn't resolve the final symlink on trailing slash.
+		return "", errSkipRootConsistencyCheck
 	default:
 	}
 	return "", gotErr
@@ -3442,9 +3460,8 @@ func TestRootMultiRename(t *testing.T) {
 		case test.source.lfinalKind() == testFileDir && test.target.lfinalKind() != testFileAbsent:
 			test.wantError(t, gotErr, errAny)
 		case test.source.anySlashSuffix() || test.target.anySlashSuffix():
-			if runtime.GOOS == "openbsd" {
-				// Known inconsistency: OpenBSD doesn't resolve the final
-				// symlink when creating a directory.
+			if runtime.GOOS == "openbsd" || runtime.GOOS == "hurd" {
+				// Known inconsistency: OpenBSD and Hurd handle trailing slashes differently.
 				return "", errSkipRootConsistencyCheck
 			}
 		default:
@@ -3484,9 +3501,9 @@ func TestRootMultiReadFile(t *testing.T) {
 		case runtime.GOOS == "plan9":
 			// Plan9 lets you read from directories.
 			// Just rely on consistency checks.
-		case runtime.GOOS == "netbsd", runtime.GOOS == "aix":
+		case runtime.GOOS == "netbsd", runtime.GOOS == "aix", runtime.GOOS == "hurd":
 			// See https://go.dev/issue/80322:
-			// NetBSD and AIX builders appear to be succeeding on read-from-dir as well.
+			// NetBSD, AIX, and Hurd succeed on read-from-dir as well.
 			return "", gotErr
 		case test.target.finalKind() == testFileDir:
 			test.wantError(t, gotErr, errAny)
@@ -3550,11 +3567,8 @@ func TestRootMultiRemove(t *testing.T) {
 		case test.target.kind == testFileAbsent:
 			test.wantError(t, gotErr, errAny)
 		case test.target.anySlashSuffix():
-			if runtime.GOOS == "linux" {
-				// Linux treats rmdir("symlink/") as an error when
-				// "symlink" is a symlink to a directory.
-				// Root.Remove prefers the POSIX interpretation
-				// of resolving the symlink.
+			if runtime.GOOS == "linux" || runtime.GOOS == "hurd" {
+				// Linux and Hurd differ from Root.Remove on trailing slashes.
 				return "", errSkipRootConsistencyCheck
 			}
 		default:

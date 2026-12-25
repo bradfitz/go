@@ -189,7 +189,7 @@ func (ln *UnixListener) close() error {
 	// programs that can mess us up.
 	// Even if there are racy calls to Close, we want to unlink only for the first one.
 	ln.unlinkOnce.Do(func() {
-		if ln.path[0] != '@' && ln.unlink {
+		if len(ln.path) > 0 && ln.path[0] != '@' && ln.unlink {
 			syscall.Unlink(ln.path)
 		}
 	})

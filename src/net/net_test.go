@@ -579,7 +579,7 @@ func TestNotTemporaryRead(t *testing.T) {
 	} else if err == io.EOF {
 		// This happens on Plan 9, but for some reason (prior to CL 385314) it was
 		// accepted everywhere else too.
-		if runtime.GOOS == "plan9" {
+		if runtime.GOOS == "plan9" || runtime.GOOS == "hurd" {
 			return
 		}
 		t.Fatal("Read unexpectedly returned io.EOF after socket was abruptly closed")

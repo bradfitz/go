@@ -15,12 +15,15 @@ func checkfds() {
 	}
 
 	const (
-		// F_GETFD, EBADF, O_RDWR are standard across all unixes we support, so
-		// we define them here rather than in each of the OS specific files.
+		// F_GETFD is standard across all unixes we support.
 		F_GETFD = 0x01
-		EBADF   = 0x09
-		O_RDWR  = 0x02
 	)
+	ebadf := int32(0x09)
+	ordwr := int32(0x02)
+	if GOOS == "hurd" {
+		ebadf = 0x40000009
+		ordwr = 0x03
+	}
 
 	devNull := []byte("/dev/null\x00")
 	for i := 0; i < 3; i++ {
@@ -29,12 +32,12 @@ func checkfds() {
 			continue
 		}
 
-		if errno != EBADF {
+		if errno != ebadf {
 			print("runtime: unexpected error while checking standard file descriptor ", i, ", errno=", errno, "\n")
 			throw("cannot open standard fds")
 		}
 
-		if ret := open(&devNull[0], O_RDWR, 0); ret < 0 {
+		if ret := open(&devNull[0], ordwr, 0); ret < 0 {
 			print("runtime: standard file descriptor ", i, " closed, unable to open /dev/null, errno=", errno, "\n")
 			throw("cannot open standard fds")
 		} else if ret != int32(i) {

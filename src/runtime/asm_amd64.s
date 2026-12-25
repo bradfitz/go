@@ -218,6 +218,10 @@ needtls:
 	// skip TLS setup on Solaris
 	JMP ok
 #endif
+#ifdef GOOS_hurd
+	// skip TLS setup on Hurd
+	JMP ok
+#endif
 #ifdef GOOS_illumos
 	// skip TLS setup on illumos
 	JMP ok

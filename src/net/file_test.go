@@ -140,6 +140,9 @@ func TestFileListener(t *testing.T) {
 			if !testableNetwork(tt.network) {
 				t.Skipf("skipping %s test", tt.network)
 			}
+			if runtime.GOOS == "hurd" && (tt.network == "unix" || tt.network == "unixpacket") {
+				t.Skip("hurd pflocal getsockname returns empty sun_path")
+			}
 
 			ln1 := newLocalListener(t, tt.network)
 			switch tt.network {
@@ -232,6 +235,9 @@ func TestFilePacketConn(t *testing.T) {
 		t.Run(tt.network, func(t *testing.T) {
 			if !testableNetwork(tt.network) {
 				t.Skipf("skipping %s test", tt.network)
+			}
+			if runtime.GOOS == "hurd" && tt.network == "unixgram" {
+				t.Skip("hurd pflocal getsockname returns empty sun_path")
 			}
 
 			c1 := newLocalPacketListener(t, tt.network)

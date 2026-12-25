@@ -541,8 +541,8 @@ func ParallelOn64Bit(t *testing.T) {
 // platform.
 func CPUProfilingBroken() bool {
 	switch runtime.GOOS {
-	case "plan9":
-		// Profiling unimplemented.
+	case "plan9", "hurd":
+		// Profiling unimplemented (Hurd setitimer does not support ITIMER_PROF).
 		return true
 	case "aix":
 		// See https://golang.org/issue/45170.

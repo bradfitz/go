@@ -159,6 +159,7 @@ type ELFArch struct {
 	Openbsddynld        string
 	Dragonflydynld      string
 	Solarisdynld        string
+	Hurddynld           string
 
 	Reloc1    func(*Link, *OutBuf, *loader.Loader, loader.Sym, loader.ExtReloc, int, int64) bool
 	RelocSize uint32 // size of an ELF relocation record, must match Reloc1.
@@ -1874,6 +1875,9 @@ func asmbElf(ctxt *Link) {
 
 			case objabi.Hsolaris:
 				interpreter = thearch.ELF.Solarisdynld
+
+			case objabi.Hhurd:
+				interpreter = thearch.ELF.Hurddynld
 			}
 		}
 
@@ -2099,7 +2103,7 @@ func asmbElf(ctxt *Link) {
 		}
 	}
 
-	if ctxt.HeadType == objabi.Hlinux || ctxt.HeadType == objabi.Hfreebsd {
+	if ctxt.HeadType == objabi.Hlinux || ctxt.HeadType == objabi.Hfreebsd || ctxt.HeadType == objabi.Hhurd {
 		ph := newElfPhdr()
 		ph.Type = elf.PT_GNU_STACK
 		ph.Flags = elf.PF_W + elf.PF_R

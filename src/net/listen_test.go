@@ -72,6 +72,10 @@ func TestTCPListener(t *testing.T) {
 			t.Logf("skipping %s test", tt.network+" "+tt.address)
 			continue
 		}
+		if runtime.GOOS == "hurd" && tt.address == "::1" {
+			// Hurd's pfinet permits duplicate binds on ::1 with SO_REUSEADDR.
+			continue
+		}
 
 		ln1, err := Listen(tt.network, JoinHostPort(tt.address, "0"))
 		if err != nil {
@@ -131,6 +135,10 @@ func TestUDPListener(t *testing.T) {
 	for _, tt := range udpListenerTests {
 		if !testableListenArgs(tt.network, JoinHostPort(tt.address, "0"), "") {
 			t.Logf("skipping %s test", tt.network+" "+tt.address)
+			continue
+		}
+		if runtime.GOOS == "hurd" && tt.address == "::1" {
+			// Hurd's pfinet permits duplicate binds on ::1 with SO_REUSEADDR.
 			continue
 		}
 

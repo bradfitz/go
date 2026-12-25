@@ -72,6 +72,9 @@ func TestFcntlFlock(t *testing.T) {
 	if runtime.GOOS == "ios" {
 		t.Skip("skipping; no child processes allowed on iOS")
 	}
+	if runtime.GOOS == "hurd" {
+		t.Skip("skipping; Hurd does not support POSIX byte-range F_GETLK locks")
+	}
 	flock := syscall.Flock_t{
 		Type:  syscall.F_WRLCK,
 		Start: 31415, Len: 271828, Whence: 1,

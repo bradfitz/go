@@ -80,6 +80,7 @@ func (ctxt *Link) computeTLSOffset() {
 
 	case objabi.Hlinux,
 		objabi.Hfreebsd,
+		objabi.Hhurd,
 		objabi.Hnetbsd,
 		objabi.Hopenbsd,
 		objabi.Hdragonfly,

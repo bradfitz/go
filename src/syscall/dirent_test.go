@@ -21,6 +21,9 @@ import (
 )
 
 func TestDirent(t *testing.T) {
+	if runtime.GOOS == "hurd" {
+		t.Skip("hurd does not implement getdirentries/ReadDirent")
+	}
 	const (
 		direntBufSize   = 2048 // arbitrary? See https://go.dev/issue/37323.
 		filenameMinSize = 11
@@ -89,6 +92,9 @@ func TestDirent(t *testing.T) {
 }
 
 func TestDirentRepeat(t *testing.T) {
+	if runtime.GOOS == "hurd" {
+		t.Skip("hurd does not implement getdirentries/ReadDirent")
+	}
 	const N = 100
 	// Note: the size of the buffer is small enough that the loop
 	// below will need to execute multiple times. See issue #31368.

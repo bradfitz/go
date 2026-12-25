@@ -10,8 +10,22 @@ import (
 	"context"
 	"internal/poll"
 	"os"
+	"runtime"
 	"syscall"
 )
+
+// resolveUnixSockaddr converts got using addrFunc, preserving orig on Hurd where
+// pflocal's getsockname and getpeername return an empty sun_path for AF_UNIX sockets.
+func resolveUnixSockaddr(got syscall.Sockaddr, orig sockaddr, addrFunc func(syscall.Sockaddr) Addr) Addr {
+	if runtime.GOOS == "hurd" {
+		if sau, ok := got.(*syscall.SockaddrUnix); ok && sau.Name == "" {
+			if ua, ok := orig.(*UnixAddr); ok && ua.Name != "" {
+				return ua
+			}
+		}
+	}
+	return addrFunc(got)
+}
 
 // socket returns a network file descriptor that is ready for
 // asynchronous I/O using the network poller.
@@ -134,12 +148,13 @@ func (fd *netFD) dial(ctx context.Context, laddr, raddr sockaddr, ctrlCtxFn func
 	// 2) the one from Getpeername, if it succeeds; or
 	// 3) the one passed to us as the raddr parameter.
 	lsa, _ = syscall.Getsockname(fd.pfd.Sysfd)
+	la := resolveUnixSockaddr(lsa, laddr, fd.addrFunc())
 	if crsa != nil {
-		fd.setAddr(fd.addrFunc()(lsa), fd.addrFunc()(crsa))
+		fd.setAddr(la, resolveUnixSockaddr(crsa, raddr, fd.addrFunc()))
 	} else if rsa, _ = syscall.Getpeername(fd.pfd.Sysfd); rsa != nil {
-		fd.setAddr(fd.addrFunc()(lsa), fd.addrFunc()(rsa))
+		fd.setAddr(la, resolveUnixSockaddr(rsa, raddr, fd.addrFunc()))
 	} else {
-		fd.setAddr(fd.addrFunc()(lsa), raddr)
+		fd.setAddr(la, raddr)
 	}
 	return nil
 }
@@ -171,7 +186,7 @@ func (fd *netFD) listenStream(ctx context.Context, laddr sockaddr, backlog int, 
 		return err
 	}
 	lsa, _ = syscall.Getsockname(fd.pfd.Sysfd)
-	fd.setAddr(fd.addrFunc()(lsa), nil)
+	fd.setAddr(resolveUnixSockaddr(lsa, laddr, fd.addrFunc()), nil)
 	return nil
 }
 
@@ -218,6 +233,6 @@ func (fd *netFD) listenDatagram(ctx context.Context, laddr sockaddr, ctrlCtxFn f
 		return err
 	}
 	lsa, _ = syscall.Getsockname(fd.pfd.Sysfd)
-	fd.setAddr(fd.addrFunc()(lsa), nil)
+	fd.setAddr(resolveUnixSockaddr(lsa, laddr, fd.addrFunc()), nil)
 	return nil
 }

@@ -1108,10 +1108,14 @@ func newstack() {
 		gp.syscallsp = morebuf.sp
 		gp.syscallpc = morebuf.pc
 		pcname, pcoff := "(unknown)", uintptr(0)
-		f := findfunc(gp.sched.pc)
+		pc := gp.sched.pc
+		if isMorestackUnspill(pc) {
+			pc = *(*uintptr)(unsafe.Pointer(gp.sched.sp))
+		}
+		f := findfunc(pc)
 		if f.valid() {
 			pcname = funcname(f)
-			pcoff = gp.sched.pc - f.entry()
+			pcoff = pc - f.entry()
 		}
 		print("runtime: newstack at ", pcname, "+", hex(pcoff),
 			" sp=", hex(gp.sched.sp), " stack=[", hex(gp.stack.lo), ", ", hex(gp.stack.hi), "]\n",
@@ -1162,7 +1166,11 @@ func newstack() {
 	sp := gp.sched.sp
 	if goarch.ArchFamily == goarch.AMD64 || goarch.ArchFamily == goarch.I386 || goarch.ArchFamily == goarch.WASM {
 		// The call to morestack pushes one return-PC slot.
-		sp -= retPCSize
+		// For morestack_unspill stubs, gp.sched.sp already points at
+		// that pushed return-PC slot.
+		if !isMorestackUnspill(gp.sched.pc) {
+			sp -= retPCSize
+		}
 	}
 	if stackDebug >= 1 || sp < gp.stack.lo {
 		print("runtime: newstack sp=", hex(sp), " stack=[", hex(gp.stack.lo), ", ", hex(gp.stack.hi), "]\n",
@@ -1208,7 +1216,11 @@ func newstack() {
 	// Make sure we grow at least as much as needed to fit the new frame.
 	// (This is just an optimization - the caller of morestack will
 	// recheck the bounds on return.)
-	if f := findfunc(gp.sched.pc); f.valid() {
+	pc := gp.sched.pc
+	if isMorestackUnspill(pc) {
+		pc = *(*uintptr)(unsafe.Pointer(gp.sched.sp))
+	}
+	if f := findfunc(pc); f.valid() {
 		max := uintptr(funcMaxSPDelta(f))
 		needed := max + stackGuard
 		used := gp.stack.hi - gp.sched.sp

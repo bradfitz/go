@@ -164,6 +164,24 @@ var fextras = [...]extra{
 	{"morestack", 0},        // asm function, ABI0
 	{"morestackc", 0},       // asm function, ABI0
 	{"morestack_noctxt", 0}, // asm function, ABI0
+	{"morestack_r1", 0},     // asm function, ABI0, amd64 only
+	{"morestack_r2", 0},     // asm function, ABI0, amd64 only
+	{"morestack_r3", 0},     // asm function, ABI0, amd64 only
+	{"morestack_r4", 0},     // asm function, ABI0, amd64 only
+	{"morestack_r5", 0},     // asm function, ABI0, amd64 only
+	{"morestack_r6", 0},     // asm function, ABI0, amd64 only
+	{"morestack_r7", 0},     // asm function, ABI0, amd64 only
+	{"morestack_r8", 0},     // asm function, ABI0, amd64 only
+	{"morestack_r9", 0},     // asm function, ABI0, amd64 only
+	{"morestack_noctxt_r1", 0}, // asm function, ABI0, amd64 only
+	{"morestack_noctxt_r2", 0}, // asm function, ABI0, amd64 only
+	{"morestack_noctxt_r3", 0}, // asm function, ABI0, amd64 only
+	{"morestack_noctxt_r4", 0}, // asm function, ABI0, amd64 only
+	{"morestack_noctxt_r5", 0}, // asm function, ABI0, amd64 only
+	{"morestack_noctxt_r6", 0}, // asm function, ABI0, amd64 only
+	{"morestack_noctxt_r7", 0}, // asm function, ABI0, amd64 only
+	{"morestack_noctxt_r8", 0}, // asm function, ABI0, amd64 only
+	{"morestack_noctxt_r9", 0}, // asm function, ABI0, amd64 only
 	{"retpolineAX", 0},      // asm function, ABI0, amd64 only
 	{"retpolineCX", 0},      // asm function, ABI0, amd64 only
 	{"retpolineDX", 0},      // asm function, ABI0, amd64 only

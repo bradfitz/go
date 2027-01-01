@@ -1205,22 +1205,27 @@ func stacksplit(ctxt *obj.Link, cursym *obj.LSym, p *obj.Prog, newprog obj.ProgA
 
 	pcdata := ctxt.EmitEntryStackMap(cursym, spfix, newprog)
 	spill := ctxt.StartUnsafePoint(pcdata, newprog)
-	pcdata = cursym.Func().SpillRegisterArgs(spill, newprog)
+	outlined := canOutlineMorestackSpills(ctxt, cursym)
+	if outlined > 0 {
+		pcdata = spill
+	} else {
+		pcdata = cursym.Func().SpillRegisterArgs(spill, newprog)
 
-	// A function that takes a vector wider than 128 bits in a register
-	// is entered with the upper bits of the vector registers in use, and
-	// morestack may grow the stack or switch to another goroutine, either
-	// of which runs legacy SSE code that is slow while they are in use
-	// (see go.dev/issue/83344). The register arguments were all just
-	// spilled, so clear the upper bits now. Spilling a Y or Z register
-	// needs AVX, so VZEROUPPER is available.
-	//
-	// The caller knows whether the bits are in use, so doing this here,
-	// rather than in the runtime, costs nothing in functions that don't
-	// take wide vector arguments.
-	if spillsWideVecReg(spill, pcdata) {
-		pcdata = obj.Appendp(pcdata, newprog)
-		pcdata.As = AVZEROUPPER
+		// A function that takes a vector wider than 128 bits in a register
+		// is entered with the upper bits of the vector registers in use, and
+		// morestack may grow the stack or switch to another goroutine, either
+		// of which runs legacy SSE code that is slow while they are in use
+		// (see go.dev/issue/83344). The register arguments were all just
+		// spilled, so clear the upper bits now. Spilling a Y or Z register
+		// needs AVX, so VZEROUPPER is available.
+		//
+		// The caller knows whether the bits are in use, so doing this here,
+		// rather than in the runtime, costs nothing in functions that don't
+		// take wide vector arguments.
+		if spillsWideVecReg(spill, pcdata) {
+			pcdata = obj.Appendp(pcdata, newprog)
+			pcdata.As = AVZEROUPPER
+		}
 	}
 
 	call := obj.Appendp(pcdata, newprog)
@@ -1232,6 +1237,10 @@ func stacksplit(ctxt *obj.Link, cursym *obj.LSym, p *obj.Prog, newprog obj.ProgA
 	switch {
 	case cursym.CFunc():
 		morestack = "runtime.morestackc"
+	case outlined > 0 && !cursym.Func().Text.From.Sym.NeedCtxt():
+		morestack = morestackNoCtxtStubNames[outlined-1]
+	case outlined > 0:
+		morestack = morestackStubNames[outlined-1]
 	case !cursym.Func().Text.From.Sym.NeedCtxt():
 		morestack = "runtime.morestack_noctxt"
 	}
@@ -1248,7 +1257,10 @@ func stacksplit(ctxt *obj.Link, cursym *obj.LSym, p *obj.Prog, newprog obj.ProgA
 
 	// The instructions which unspill regs should be preemptible.
 	pcdata = ctxt.EndUnsafePoint(callend, newprog, -1)
-	unspill := cursym.Func().UnspillRegisterArgs(pcdata, newprog)
+	unspill := pcdata
+	if outlined == 0 {
+		unspill = cursym.Func().UnspillRegisterArgs(pcdata, newprog)
+	}
 
 	jmp := obj.Appendp(unspill, newprog)
 	jmp.As = obj.AJMP
@@ -1262,6 +1274,69 @@ func stacksplit(ctxt *obj.Link, cursym *obj.LSym, p *obj.Prog, newprog obj.ProgA
 	}
 
 	return end
+}
+
+var morestackIntRegs = [9]int16{
+	REG_AX, REG_BX, REG_CX, REG_DI, REG_SI, REG_R8, REG_R9, REG_R10, REG_R11,
+}
+
+var morestackStubNames = [9]string{
+	"runtime.morestack_r1",
+	"runtime.morestack_r2",
+	"runtime.morestack_r3",
+	"runtime.morestack_r4",
+	"runtime.morestack_r5",
+	"runtime.morestack_r6",
+	"runtime.morestack_r7",
+	"runtime.morestack_r8",
+	"runtime.morestack_r9",
+}
+
+var morestackNoCtxtStubNames = [9]string{
+	"runtime.morestack_noctxt_r1",
+	"runtime.morestack_noctxt_r2",
+	"runtime.morestack_noctxt_r3",
+	"runtime.morestack_noctxt_r4",
+	"runtime.morestack_noctxt_r5",
+	"runtime.morestack_noctxt_r6",
+	"runtime.morestack_noctxt_r7",
+	"runtime.morestack_noctxt_r8",
+	"runtime.morestack_noctxt_r9",
+}
+
+// canOutlineMorestackSpills reports the number of integer register argument
+// spills (1..9) that can be outlined into runtime.morestack[_noctxt]_r{1..9},
+// or 0 if spills must be emitted inline.
+func canOutlineMorestackSpills(ctxt *obj.Link, cursym *obj.LSym) int {
+	if ctxt.Arch.Family != sys.AMD64 || cursym.CFunc() {
+		return 0
+	}
+	spills := cursym.Func().Spills()
+	n := len(spills)
+	if n < 1 || n > len(morestackIntRegs) {
+		return 0
+	}
+	for i, ra := range spills {
+		if ra.Reg != morestackIntRegs[i] || ra.Reg2 != 0 {
+			return 0
+		}
+		if ra.Addr.Type != obj.TYPE_MEM || ra.Addr.Name != obj.NAME_NONE ||
+			ra.Addr.Reg != REG_SP || ra.Addr.Index != 0 || ra.Addr.Scale != 0 ||
+			ra.Addr.Offset != int64(i+1)*8 {
+			return 0
+		}
+		switch ra.Spill {
+		case AMOVQ, AMOVL, AMOVW, AMOVB:
+		default:
+			return 0
+		}
+		switch ra.Unspill {
+		case AMOVQ, AMOVL, AMOVWLZX, AMOVBLZX:
+		default:
+			return 0
+		}
+	}
+	return n
 }
 
 func isR15(r int16) bool {

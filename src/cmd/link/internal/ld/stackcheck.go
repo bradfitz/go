@@ -15,10 +15,11 @@ import (
 )
 
 type stackCheck struct {
-	ctxt      *Link
-	ldr       *loader.Loader
-	morestack loader.Sym
-	callSize  int // The number of bytes added by a CALL
+	ctxt          *Link
+	ldr           *loader.Loader
+	morestack     loader.Sym
+	morestackStub loader.Sym
+	callSize      int // The number of bytes added by a CALL
 
 	// height records the maximum number of bytes a function and
 	// its callees can add to the stack without a split check.
@@ -110,10 +111,11 @@ func (ctxt *Link) doStackCheck() {
 
 func newStackCheck(ctxt *Link, graph bool) *stackCheck {
 	sc := &stackCheck{
-		ctxt:      ctxt,
-		ldr:       ctxt.loader,
-		morestack: ctxt.loader.Lookup("runtime.morestack", 0),
-		height:    make(map[loader.Sym]int16, len(ctxt.Textp)),
+		ctxt:          ctxt,
+		ldr:           ctxt.loader,
+		morestack:     ctxt.loader.Lookup("runtime.morestack", 0),
+		morestackStub: ctxt.loader.Lookup("runtime.morestack_stub", 0),
+		height:        make(map[loader.Sym]int16, len(ctxt.Textp)),
 	}
 	// Compute stack effect of a CALL operation. 0 on LR machines.
 	// 1 register pushed on non-LR machines.
@@ -182,7 +184,7 @@ func (sc *stackCheck) computeHeight(sym loader.Sym, graph bool) (int, []stackChe
 	ldr := sc.ldr
 
 	// Check special cases.
-	if sym == sc.morestack {
+	if sym == sc.morestack || (sc.morestackStub != 0 && sym == sc.morestackStub) {
 		// morestack looks like it calls functions, but they
 		// either happen only when already on the system stack
 		// (where there is ~infinite space), or after

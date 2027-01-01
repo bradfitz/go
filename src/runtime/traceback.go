@@ -199,6 +199,14 @@ func (u *unwinder) initAt(pc0, sp0, lr0 uintptr, gp *g, flags unwindFlags) {
 		}
 	}
 
+	// If stopped in runtime.morestack_unspill, unwrap to the splitting
+	// function's frame. The return PC sits at 0(SP) and the splitting
+	// function's SP is SP + retPCSize.
+	if isMorestackUnspill(frame.pc) {
+		frame.pc = *(*uintptr)(unsafe.Pointer(frame.sp))
+		frame.sp += retPCSize
+	}
+
 	// internal/runtime/atomic functions call into kernel helpers on
 	// arm < 7. See internal/runtime/atomic/sys_linux_arm.s.
 	//
@@ -312,6 +320,11 @@ func (u *unwinder) resolveInternal(innermost, isSyscall bool) {
 				gp = gp.m.curg
 				u.g.set(gp)
 				frame.pc = gp.sched.pc
+				frame.sp = gp.sched.sp
+				if isMorestackUnspill(frame.pc) {
+					frame.pc = *(*uintptr)(unsafe.Pointer(frame.sp))
+					frame.sp += retPCSize
+				}
 				frame.fn = findfunc(frame.pc)
 				f = frame.fn
 				flag = f.flag
@@ -320,7 +333,6 @@ func (u *unwinder) resolveInternal(innermost, isSyscall bool) {
 				} else {
 					frame.lr = 0
 				}
-				frame.sp = gp.sched.sp
 				u.cgoCtxt = gp.cgoCtxtTop()
 			case abi.FuncID_systemstack:
 				// systemstack returns normally, so just follow the

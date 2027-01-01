@@ -645,6 +645,212 @@ TEXT runtime·morestack_noctxt(SB),NOSPLIT,$0
 	MOVL	$0, DX
 	JMP	runtime·morestack(SB)
 
+// runtime.morestack_unspill reloads k integer ABI argument registers
+// (k=1..9) from the caller's spill slots and returns to the splitting
+// function. Each MOVQ is exactly 5 bytes, so runtime.morestack_unspill+5*(9-k)
+// reloads registers 0..k-1 and executes RET.
+TEXT runtime·morestack_unspill(SB),NOSPLIT|NOFRAME,$0-0
+	NOP	SP	// tell vet SP changed - stop checking offsets
+	MOVQ	80(SP), R11
+	MOVQ	72(SP), R10
+	MOVQ	64(SP), R9
+	MOVQ	56(SP), R8
+	MOVQ	48(SP), SI
+	MOVQ	40(SP), DI
+	MOVQ	32(SP), CX
+	MOVQ	24(SP), BX
+	MOVQ	16(SP), AX
+	RET
+
+// runtime.morestack_stub is the shared tail of runtime.morestack_r{1..9}.
+// On entry, R12 holds the byte offset into runtime.morestack_unspill,
+// 0(SP) is the return PC in the splitting function f, and 8(SP) is f's
+// caller's PC.
+TEXT runtime·morestack_stub(SB),NOSPLIT|NOFRAME,$0-0
+	// Cannot grow scheduler stack (m->g0).
+	get_tls(CX)
+	MOVQ	g(CX), DI     // DI = g
+	MOVQ	g_m(DI), BX   // BX = m
+
+	// Set g->sched to resume in runtime.morestack_unspill+R12 with
+	// SP pointing at f's return PC.
+	LEAQ	runtime·morestack_unspill(SB), AX
+	ADDQ	R12, AX
+	MOVQ	AX, (g_sched+gobuf_pc)(DI)
+	MOVQ	SP, (g_sched+gobuf_sp)(DI)
+	MOVQ	BP, (g_sched+gobuf_bp)(DI)
+	MOVQ	DX, (g_sched+gobuf_ctxt)(DI)
+
+	MOVQ	m_g0(BX), SI  // SI = m.g0
+	CMPQ	DI, SI
+	JNE	3(PC)
+	CALL	runtime·badmorestackg0(SB)
+	CALL	runtime·abort(SB)
+
+	// Cannot grow signal stack (m->gsignal).
+	MOVQ	m_gsignal(BX), SI
+	CMPQ	DI, SI
+	JNE	3(PC)
+	CALL	runtime·badmorestackgsignal(SB)
+	CALL	runtime·abort(SB)
+
+	// Called from f via morestack_rK.
+	// Set m->morebuf to f's caller.
+	NOP	SP	// tell vet SP changed - stop checking offsets
+	MOVQ	8(SP), AX	// f's caller's PC
+	MOVQ	AX, (m_morebuf+gobuf_pc)(BX)
+	LEAQ	16(SP), AX	// f's caller's SP
+	MOVQ	AX, (m_morebuf+gobuf_sp)(BX)
+	MOVQ	DI, (m_morebuf+gobuf_g)(BX)
+
+	// If in secret mode, erase registers on transition
+	// from G stack to M stack,
+#ifdef GOEXPERIMENT_runtimesecret
+	CMPL	g_secret(DI), $0
+	JEQ	nosecret_stub
+	CALL	·secretEraseRegisters(SB)
+	get_tls(CX)
+	MOVQ	g(CX), DI     // DI = g
+	MOVQ	g_m(DI), BX   // BX = m
+nosecret_stub:
+#endif
+
+	// Call newstack on m->g0's stack.
+	MOVQ	m_g0(BX), BX
+	MOVQ	BX, g(CX)
+	MOVQ	(g_sched+gobuf_sp)(BX), SP
+	MOVQ	$0, BP			// clear frame pointer, as caller may execute on another M
+	CALL	runtime·newstack(SB)
+	CALL	runtime·abort(SB)	// crash if newstack returns
+	RET
+
+// Outlined register-spill morestack stubs for 1..9 contiguous integer ABI registers.
+TEXT runtime·morestack_r1(SB),NOSPLIT|NOFRAME,$0-0
+	NOP	SP
+	MOVQ	AX, 16(SP)
+	MOVL	$40, R12
+	JMP	runtime·morestack_stub(SB)
+
+TEXT runtime·morestack_r2(SB),NOSPLIT|NOFRAME,$0-0
+	NOP	SP
+	MOVQ	AX, 16(SP)
+	MOVQ	BX, 24(SP)
+	MOVL	$35, R12
+	JMP	runtime·morestack_stub(SB)
+
+TEXT runtime·morestack_r3(SB),NOSPLIT|NOFRAME,$0-0
+	NOP	SP
+	MOVQ	AX, 16(SP)
+	MOVQ	BX, 24(SP)
+	MOVQ	CX, 32(SP)
+	MOVL	$30, R12
+	JMP	runtime·morestack_stub(SB)
+
+TEXT runtime·morestack_r4(SB),NOSPLIT|NOFRAME,$0-0
+	NOP	SP
+	MOVQ	AX, 16(SP)
+	MOVQ	BX, 24(SP)
+	MOVQ	CX, 32(SP)
+	MOVQ	DI, 40(SP)
+	MOVL	$25, R12
+	JMP	runtime·morestack_stub(SB)
+
+TEXT runtime·morestack_r5(SB),NOSPLIT|NOFRAME,$0-0
+	NOP	SP
+	MOVQ	AX, 16(SP)
+	MOVQ	BX, 24(SP)
+	MOVQ	CX, 32(SP)
+	MOVQ	DI, 40(SP)
+	MOVQ	SI, 48(SP)
+	MOVL	$20, R12
+	JMP	runtime·morestack_stub(SB)
+
+TEXT runtime·morestack_r6(SB),NOSPLIT|NOFRAME,$0-0
+	NOP	SP
+	MOVQ	AX, 16(SP)
+	MOVQ	BX, 24(SP)
+	MOVQ	CX, 32(SP)
+	MOVQ	DI, 40(SP)
+	MOVQ	SI, 48(SP)
+	MOVQ	R8, 56(SP)
+	MOVL	$15, R12
+	JMP	runtime·morestack_stub(SB)
+
+TEXT runtime·morestack_r7(SB),NOSPLIT|NOFRAME,$0-0
+	NOP	SP
+	MOVQ	AX, 16(SP)
+	MOVQ	BX, 24(SP)
+	MOVQ	CX, 32(SP)
+	MOVQ	DI, 40(SP)
+	MOVQ	SI, 48(SP)
+	MOVQ	R8, 56(SP)
+	MOVQ	R9, 64(SP)
+	MOVL	$10, R12
+	JMP	runtime·morestack_stub(SB)
+
+TEXT runtime·morestack_r8(SB),NOSPLIT|NOFRAME,$0-0
+	NOP	SP
+	MOVQ	AX, 16(SP)
+	MOVQ	BX, 24(SP)
+	MOVQ	CX, 32(SP)
+	MOVQ	DI, 40(SP)
+	MOVQ	SI, 48(SP)
+	MOVQ	R8, 56(SP)
+	MOVQ	R9, 64(SP)
+	MOVQ	R10, 72(SP)
+	MOVL	$5, R12
+	JMP	runtime·morestack_stub(SB)
+
+TEXT runtime·morestack_r9(SB),NOSPLIT|NOFRAME,$0-0
+	NOP	SP
+	MOVQ	AX, 16(SP)
+	MOVQ	BX, 24(SP)
+	MOVQ	CX, 32(SP)
+	MOVQ	DI, 40(SP)
+	MOVQ	SI, 48(SP)
+	MOVQ	R8, 56(SP)
+	MOVQ	R9, 64(SP)
+	MOVQ	R10, 72(SP)
+	MOVQ	R11, 80(SP)
+	XORL	R12, R12
+	JMP	runtime·morestack_stub(SB)
+
+TEXT runtime·morestack_noctxt_r1(SB),NOSPLIT|NOFRAME,$0-0
+	MOVL	$0, DX
+	JMP	runtime·morestack_r1(SB)
+
+TEXT runtime·morestack_noctxt_r2(SB),NOSPLIT|NOFRAME,$0-0
+	MOVL	$0, DX
+	JMP	runtime·morestack_r2(SB)
+
+TEXT runtime·morestack_noctxt_r3(SB),NOSPLIT|NOFRAME,$0-0
+	MOVL	$0, DX
+	JMP	runtime·morestack_r3(SB)
+
+TEXT runtime·morestack_noctxt_r4(SB),NOSPLIT|NOFRAME,$0-0
+	MOVL	$0, DX
+	JMP	runtime·morestack_r4(SB)
+
+TEXT runtime·morestack_noctxt_r5(SB),NOSPLIT|NOFRAME,$0-0
+	MOVL	$0, DX
+	JMP	runtime·morestack_r5(SB)
+
+TEXT runtime·morestack_noctxt_r6(SB),NOSPLIT|NOFRAME,$0-0
+	MOVL	$0, DX
+	JMP	runtime·morestack_r6(SB)
+
+TEXT runtime·morestack_noctxt_r7(SB),NOSPLIT|NOFRAME,$0-0
+	MOVL	$0, DX
+	JMP	runtime·morestack_r7(SB)
+
+TEXT runtime·morestack_noctxt_r8(SB),NOSPLIT|NOFRAME,$0-0
+	MOVL	$0, DX
+	JMP	runtime·morestack_r8(SB)
+
+TEXT runtime·morestack_noctxt_r9(SB),NOSPLIT|NOFRAME,$0-0
+	MOVL	$0, DX
+	JMP	runtime·morestack_r9(SB)
+
 // spillArgs stores return values from registers to a *internal/abi.RegArgs in R12.
 TEXT ·spillArgs(SB),NOSPLIT,$0-0
 	MOVQ AX, 0(R12)

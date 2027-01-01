@@ -114,7 +114,10 @@ func traceStack(skip int, gp *g, tab *traceStackTable) uint64 {
 					// we'll skip a frame as a result. Luckily, we can find the PC we want right
 					// at gp.sched.sp on non-LR platforms, and we have it directly on LR platforms.
 					// See issue go.dev/issue/68090.
-					if usesLR {
+					if isMorestackUnspill(gp.sched.pc) {
+						pcBuf[1] = *(*uintptr)(unsafe.Pointer(gp.sched.sp))
+						pcBuf[2] = *(*uintptr)(unsafe.Pointer(gp.sched.sp + goarch.PtrSize))
+					} else if usesLR {
 						pcBuf[2] = gp.sched.lr
 					} else {
 						pcBuf[2] = *(*uintptr)(unsafe.Pointer(gp.sched.sp))

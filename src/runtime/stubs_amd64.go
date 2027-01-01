@@ -4,7 +4,10 @@
 
 package runtime
 
-import "unsafe"
+import (
+	"internal/abi"
+	"unsafe"
+)
 
 // Called from compiled code; declared for vet; do NOT call from Go.
 func gcWriteBarrierCX()
@@ -59,3 +62,37 @@ func unspillArgs()
 // getfp returns the frame pointer register of its caller or 0 if not implemented.
 // TODO: Make this a compiler intrinsic
 func getfp() uintptr
+
+// Outlined register-spill morestack stubs in asm_amd64.s.
+func morestack_stub()
+func morestack_unspill()
+func morestack_r1()
+func morestack_r2()
+func morestack_r3()
+func morestack_r4()
+func morestack_r5()
+func morestack_r6()
+func morestack_r7()
+func morestack_r8()
+func morestack_r9()
+func morestack_noctxt_r1()
+func morestack_noctxt_r2()
+func morestack_noctxt_r3()
+func morestack_noctxt_r4()
+func morestack_noctxt_r5()
+func morestack_noctxt_r6()
+func morestack_noctxt_r7()
+func morestack_noctxt_r8()
+func morestack_noctxt_r9()
+
+// morestackUnspillSize is the exact byte length of runtime.morestack_unspill
+// (9 5-byte MOVQ disp8(SP), reg instructions followed by 1-byte RET).
+const morestackUnspillSize = 9*5 + 1
+
+// isMorestackUnspill reports whether pc lies within runtime.morestack_unspill.
+//
+//go:nosplit
+func isMorestackUnspill(pc uintptr) bool {
+	start := abi.FuncPCABI0(morestack_unspill)
+	return pc >= start && pc < start+morestackUnspillSize
+}

@@ -25,6 +25,7 @@ var funcIDs = map[string]abi.FuncID{
 	"main":               abi.FuncID_runtime_main,
 	"mcall":              abi.FuncID_mcall,
 	"morestack":          abi.FuncID_morestack,
+	"morestack_stub":     abi.FuncID_morestack,
 	"mstart":             abi.FuncID_mstart,
 	"panicwrap":          abi.FuncID_panicwrap,
 	"runFinalizers":      abi.FuncID_runFinalizers,
